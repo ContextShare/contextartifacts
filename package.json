@@ -1,0 +1,25 @@
+{
+  "name": "@contextshare/contextartifacts",
+  "version": "0.1.0",
+  "description": "Validate and normalize bounded mono PCM voice attachments.",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "exports": {
+    ".": "./src/index.mjs",
+    "./component.json": "./component.json"
+  },
+  "files": [
+    "src",
+    "component.json"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ContextShare/contextartifacts.git"
+  }
+}
