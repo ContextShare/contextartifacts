@@ -48,3 +48,11 @@ The [component boundary](https://github.com/ContextShare/contextshare/blob/9b103
 keeps references and permissions in core. The stricter framing checks reject
 trailing partial headers, absent padding and malformed extensions before
 returning any samples.
+
+### Delivery
+
+Jenkins runs the package tests offline and publishes the verified npm archive,
+source and SHA-256 manifest to the private Linux worker registry keyed by full
+Git commit. A successful job triggers the core integration pipeline through
+its Jenkins upstream subscription. The application checks the current main
+revision again before deployment. Package publication alone never deploys.
