@@ -1,6 +1,25 @@
 # @contextshare/contextartifacts
 
-Version 0.1.0 normalizes a single inbound voice recording to a minimal PCM
+Artifacts owns the attachment explorer, private task files, previews, storage diagnostics and voice normalization.
+
+## ContextShare integration
+
+The full application imports the reviewed [host sources](src/host) and their
+tests from the versioned package. The core build verifies every destination
+and checksum before compiling. Host modules run inside the authenticated
+application with its existing database, authorization and audit boundaries.
+The plain build excludes these modules. Core 0.4.52 or newer in the 0.4
+series supports this integration.
+
+The original implementation and history through
+[core 0.4.51](https://github.com/ContextShare/contextshare/tree/2b4b28f)
+remain available for comparison. Make feature changes in this repository.
+Run `npm test` for the library. The core integration suite runs the host
+tests from the packaged sources against a disposable database.
+
+## Library entry point
+
+Version 0.2.0 normalizes a single inbound voice recording to a minimal PCM
 WAV. It is a dependency-free Node.js 22 ESM library. It runs entirely in
 memory, without storage, playback, account access or network calls.
 
@@ -56,3 +75,10 @@ source and SHA-256 manifest to the private Linux worker registry keyed by full
 Git commit. A successful job triggers the core integration pipeline through
 its Jenkins upstream subscription. The application checks the current main
 revision again before deployment. Package publication alone never deploys.
+
+### Shared components
+
+Initialize the pinned [ContextShare CDK](https://github.com/ContextShare/contextsharecdk)
+with `git submodule update --init --checkout -- lib` before packaging.
+The core app uses the CDK controls for this component’s UI. This repository
+uses its offline verification script in `ci/verify.sh`. The host supplies React and the shared UI controls at build time. Standalone tests still work without the submodule.
