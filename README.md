@@ -8,7 +8,7 @@ The full application imports the reviewed [host sources](src/host) and their
 tests from the versioned package. The core build verifies every destination
 and checksum before compiling. Host modules run inside the authenticated
 application with its existing database, authorization and audit boundaries.
-The plain build excludes these modules. Core 0.4.54 or newer in the 0.4
+The plain build excludes these modules. Core 0.4.58 or newer in the 0.4
 series supports this integration.
 
 The original implementation and history through
@@ -29,7 +29,7 @@ The history view uses the pinned ContextShare CDK in `lib/ui/history.tsx`.
 
 ## Library entry point
 
-Version 0.3.0 normalizes a single inbound voice recording to a minimal PCM
+Version 0.3.1 normalizes a single inbound voice recording to a minimal PCM
 WAV. It is a dependency-free Node.js 22 ESM library. It runs entirely in
 memory, without storage, playback, account access or network calls.
 
