@@ -6,7 +6,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import postgres from 'postgres';
-import { assetLimits, type AssetDocument, type AssetFolder, type AssetTaskListing } from '../src/lib/task-assets/contract';
+import { assetLimits, type AssetDocument, type AssetFolder, type AssetHistory, type AssetTaskListing } from '../src/lib/task-assets/contract';
 import * as mount from '../src/lib/task-assets/mount';
 import * as input from '../src/lib/task-assets/input';
 import { digest } from '../src/lib/task-assets/storage';
@@ -277,12 +277,119 @@ describe.skipIf(!enabled)('Owner-only task files (disposable PostgreSQL and temp
   it('never transfers the old owner’s documents with a reassigned task', async () => {
     const task = 'transfer';
     const original = await create(task,'a.txt','mine');
+    const id = original.file.id;
+    await json({task,id,body:{version:1,content:'later'}});
     await raw`UPDATE tasks SET owner_user_id='other' WHERE id=${task}`;
     await json({task},404);
-    await json({task,id:original.file.id,account:other},404);
+    for (const account of [user,other,admin]) {
+      for (const query of ['', '?history=1', '?version=1']) await json({task,id,account,query},404);
+      await json({task,id,account,body:{version:2,restore_version:1}},404);
+    }
     expect((await json<AssetFolder>({task,account:other})).files).toEqual([]);
     const next = await json<AssetDocument>({task,account:other,body:{name:'a.txt',content:'new owner'}});
     expect(next.file.id).not.toBe(original.file.id);
+    expect(await json({task,account:other,id:next.file.id,query:'?version=1'})).toEqual(next);
+    await raw`UPDATE tasks SET owner_user_id='member' WHERE id=${task}`;
+    expect(await json({task,id,query:'?version=1'})).toEqual(original);
+    await json({task,id:next.file.id,query:'?history=1'},404);
+  });
+
+  it('lists metadata only and restores exact historical bytes as a separate charged revision', async () => {
+    const task = 'two', content = '\ufeffPrivate first draft\r\n雪';
+    const first = await create(task,'handoff.md',content);
+    const id = first.file.id;
+    const second = await json<AssetDocument>({task,id,body:{version:1,content:'<b>plain</b>'}});
+    await json({task,id,body:{version:2,content:second.content}});
+    const selected = await json<AssetHistory>({task,id,query:'?history=1'});
+    expect(selected).toMatchObject({id,current_version:2,next:null,
+      items:[{version:2,sha256:second.file.sha256},{version:1,sha256:first.file.sha256}]});
+    expect(JSON.stringify(selected)).not.toMatch(/Private first draft|<b>|handoff|member/);
+    expect(await json({task,id,query:'?version=1'})).toEqual(first);
+    expect(await json({task,id,query:'?version=2'})).toEqual(second);
+    await json({task,id,query:'?version=3'},404);
+    const body = {version:2,restore_version:1};
+    for (const opts of [{task:'one'}, {task,account:admin}, {task,account:other}]) {
+      await json({...opts,id,query:'?history=1'},404);
+      await json({...opts,id,query:'?version=1'},404);
+      await json({...opts,id,body},404);
+    }
+    await json({task,id,query:'?history=1',token:'synthetic-agent'},401);
+    await json({task,id,body,account:{...user,csrfValue:''}},403);
+    await json({task,id,body,query:'?version=1'},400);
+    await json({task,query:'?history=1'},400);
+    await raw`UPDATE users SET component_preferences='{"contextartifacts":false}' WHERE id='member'`;
+    try {
+      await json({task,id,query:'?history=1'},403);
+      await json({task,id,query:'?version=1'},403);
+      await json({task,id,body},403);
+    } finally { await raw`UPDATE users SET component_preferences='{}' WHERE id='member'`; }
+    const restored = await json<AssetDocument>({task,id,body});
+    expect(restored).toMatchObject({file:{id,version:3,sha256:first.file.sha256,size:first.file.size},content});
+    expect(await json({task,id,body},409)).toMatchObject({code:'VERSION_CONFLICT'});
+    expect(await json({task,id,query:'?version=2'})).toEqual(second);
+    expect(await json({task,id,query:'?version=3'})).toEqual(restored);
+    expect(await json({task,id,body:{version:3,restore_version:1}})).toMatchObject({file:{version:4},content});
+    expect(await json({task})).toMatchObject({task:{changes:4,written_bytes:3*first.file.size+second.file.size}});
+    expect(await readdir(join(root,digest('member'),digest(task)))).toHaveLength(2);
+  });
+
+  it('backfills only the last known version of an older file, including after a repeated migration', async () => {
+    const task = 'legacy';
+    await raw`INSERT INTO tasks(id,title,owner_user_id) VALUES (${task},'Legacy docs','member')`;
+    const {file:{id}} = await create(task,'guide.md','last known');
+    const migration = await readFile('drizzle/056_task_asset_versions.sql','utf8');
+    await raw.begin(async tx => {
+      await tx`UPDATE task_assets SET version=5 WHERE id=${id}::uuid`;
+      await tx`DELETE FROM task_asset_versions WHERE asset_id=${id}::uuid`;
+      await tx.unsafe(migration);
+      await tx.unsafe(migration);
+    });
+    expect(await json({task,id,query:'?history=1'})).toMatchObject({current_version:5,items:[{version:5}],next:null});
+    await json({task,id,query:'?version=4'},404);
+    await json({task,id,body:{version:5,restore_version:4}},404);
+    await json({task,id,body:{version:5,content:'new edit'}});
+    expect(await json({task,id,body:{version:6,restore_version:5}})).toMatchObject({file:{version:7},content:'last known'});
+    await raw`DELETE FROM task_assets WHERE id=${id}::uuid`;
+    expect(await raw`SELECT 1 FROM task_asset_versions WHERE asset_id=${id}::uuid`).toHaveLength(0);
+  });
+
+  it('pages by version and serializes a restore against a concurrent edit', async () => {
+    const task = 'paged';
+    await raw`INSERT INTO tasks(id,title,owner_user_id) VALUES (${task},'Paged docs','member')`;
+    const {file:{id}} = await create(task,'guide.json','1');
+    for (let version=1; version<22; version++) await json({task,id,body:{version,content:String(version+1)}});
+    const page = await json<AssetHistory>({task,id,query:'?history=1'});
+    expect(page.next).toBe('3');
+    expect(page.items.map(item=>item.version)).toEqual(Array.from({length:20},(_,i)=>22-i));
+    const race = await Promise.all([call({task,id,body:{version:22,restore_version:1}}),
+      call({task,id,body:{version:22,content:'23'}})]);
+    expect(race.map(response=>response.status).sort()).toEqual([200,409]);
+    const latest = await race.find(response=>response.status===200)!.json();
+    expect(latest.file.version).toBe(23);
+    expect(await json({task,id})).toEqual(latest);
+    const tail = await json<AssetHistory>({task,id,query:'?history=1&before='+page.next});
+    expect(tail).toMatchObject({current_version:23,next:null,items:[{version:2},{version:1}]});
+    expect(await json({task,id,query:'?version=1'})).toMatchObject({content:'1'});
+  });
+
+  it('leaves history unchanged after quota failures, failed writes and a damaged historical object', async () => {
+    const task = 'damaged';
+    await raw`INSERT INTO tasks(id,title,owner_user_id) VALUES (${task},'Unavailable bytes','member')`;
+    const {file:{id,sha256}} = await create(task,'history.txt','previous');
+    const latest = await json({task,id,body:{version:1,content:'current'}});
+    const history = await json({task,id,query:'?history=1'});
+    const body = {version:2,restore_version:1};
+    await raw`UPDATE task_assets SET written_bytes=${assetLimits.writtenBytes} WHERE id=${id}::uuid`;
+    await json({task,id,body},507);
+    await raw`UPDATE task_assets SET written_bytes=15 WHERE id=${id}::uuid`;
+    vi.stubEnv('PCP_TASK_ASSET_DIR','');
+    try { await json({task,id,body:{version:2,content:'rolled back'}},503); }
+    finally { vi.stubEnv('PCP_TASK_ASSET_DIR',root); }
+    await writeFile(join(root,digest('member'),digest(task),sha256),'tampered');
+    await json({task,id,query:'?version=1'},503);
+    await json({task,id,body},503);
+    expect(await json({task,id})).toEqual(latest);
+    expect(await json({task,id,query:'?history=1'})).toEqual(history);
   });
 
   it('serializes duplicate names and stale versions before publishing files', async () => {

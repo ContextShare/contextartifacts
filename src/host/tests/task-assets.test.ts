@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { assetLimits, validAssetName } from '../src/lib/task-assets/contract';
+import { assetLimits, validAssetName, validAssetText } from '../src/lib/task-assets/contract';
 import { change, filters, validateId } from '../src/lib/task-assets/input';
 import * as mount from '../src/lib/task-assets/mount';
 import { digest, readAsset, readAttachment, storeAsset, taskStorage } from '../src/lib/task-assets/storage';
@@ -12,6 +12,14 @@ function body(payload: unknown, method = 'POST', type = 'application/json') {
 }
 
 describe('Private task input accepts only bounded, explicitly entered UTF-8 text', () => {
+  it('uses the same UTF-8 text contract for imported and typed notes', () => {
+    for (const usable of ['','\ufefffirst\r\nsecond','<script>as literal text</script>','雪 𠀀','a\tb']) {
+      expect(validAssetText(usable)).toBe(true);
+    }
+    for (const invalid of [null,0,{},'binary\0file','\u0080','\ud800','\udfff']) {
+      expect(validAssetText(invalid)).toBe(false);
+    }
+  });
   it('allows plain labels and rejects paths, control characters, hidden and executable names', () => {
     for (const name of ['notes.txt','My hand-off.md','Résumé 2.JSON','备忘录.txt','a'.repeat(92)+'.txt']) {
       expect(validAssetName(name)).toBe(true);
@@ -31,6 +39,27 @@ describe('Private task input accepts only bounded, explicitly entered UTF-8 text
     const patch = {version:1,content:'\ufeffHi\r\n\t雪'};
     await expect(change(body(patch,'PATCH'))).resolves.toEqual(patch);
     await expect(change(body({name:'n.md',content:''}))).resolves.toMatchObject({content:''});
+  });
+
+  it('permits one bounded history selector and a restore from an older revision only', async () => {
+    const parse = (q: string) => filters(new URLSearchParams(q), 'history', 'version', 'before', 'download');
+    expect(parse('history=1&before=1024')).toMatchObject({history:true, before:1024});
+    expect(parse('version=20')).toMatchObject({version:20, history:false});
+    for (const q of ['history=0','history=1&version=2','before=2','history=1&before=01',
+      'version=0','version=+1','version=1.0','version=1025','version=1&version=2',
+      'history=1&download=1','version=2&download=1','history=1&before=5&before=4']) {
+      expect(() => parse(q)).toThrow();
+    }
+    const restore = {version:2,restore_version:1};
+    await expect(change(body(restore,'PATCH'))).resolves.toEqual(restore);
+    await expect(change(body(restore))).rejects.toMatchObject({status:400});
+    for (const restore_version of [null, '1', -1, 0, 0.5, 2, 3, 1025, {}]) {
+      await expect(change(body({version:2,restore_version},'PATCH'))).rejects.toMatchObject({status:400});
+    }
+    for (const value of [{...restore,content:'x'}, {...restore,name:'other.md'}, {...restore,sha256:'x'},
+      {version:'2',restore_version:1}, {version:1025,restore_version:1}]) {
+      await expect(change(body(value,'PATCH'))).rejects.toMatchObject({status:400});
+    }
   });
 
   it('rejects encodings, binary content, multipart, extra fields and ambiguous selectors', async () => {
