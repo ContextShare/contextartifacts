@@ -1,5 +1,6 @@
-import { Save, X } from 'lucide-react';
-import { assetLimits, validAssetName, type AssetDocument, type AssetFolder } from '@/lib/task-assets/contract';
+import { FileInput, Save, X } from 'lucide-react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { assetLimits, validAssetName, validAssetText, type AssetDocument, type AssetFolder } from '@/lib/task-assets/contract';
 import { button, bytes, control, panel, primary, subtle } from './display';
 
 export type Draft = {name: string; content: string; saved?: AssetDocument};
@@ -7,9 +8,62 @@ export type Draft = {name: string; content: string; saved?: AssetDocument};
 export const changed = (draft?: Draft) => !!draft && (draft.saved
   ? draft.saved.content !== draft.content : !!draft.name || !!draft.content);
 
-export function TaskEditor({draft, folder, saving, error, conflict, edit, save, close, reload}: {
+// Reading a selected document is local. Hold the original bytes as UTF-8
+// text, including a BOM or CRLF, until the owner edits or explicitly saves.
+function ImportDocument({draft, edit, disabled}: {
+  draft: Draft; edit: (next: Draft) => void; disabled: boolean;
+}) {
+  const input = useRef<HTMLInputElement>(null);
+  const [problem, setProblem] = useState('');
+  const [reading, setReading] = useState(false);
+  const sequence = useRef(0);
+  useEffect(() => {
+    setProblem('');
+    setReading(false);
+    return () => { sequence.current++; };
+  }, [draft, disabled]);
+
+  async function read(file: File) {
+    if (disabled || reading) return;
+    setProblem('');
+    if (!/\.(md|txt|json)$/i.test(file.name) || file.size > assetLimits.bytes) {
+      setProblem('Choose a Markdown, text or JSON document up to 64 KiB.');
+      return;
+    }
+    const request = ++sequence.current;
+    setReading(true);
+    try {
+      const content = new TextDecoder('utf-8', {fatal:true, ignoreBOM:true}).decode(await file.arrayBuffer());
+      if (sequence.current !== request || !input.current || document.hidden) return;
+      if (!validAssetText(content)) throw new Error();
+      const name = draft.name || (validAssetName(file.name) ? file.name : '');
+      edit({...draft, name, content});
+    } catch {
+      if (sequence.current === request) setProblem('Could not import the document. Choose a readable UTF-8 text file.');
+    } finally {
+      if (sequence.current === request) setReading(false);
+    }
+  }
+
+  return <div className="flex flex-wrap items-center gap-2">
+    <input ref={input} type="file" hidden accept=".md,.txt,.json" disabled={disabled || reading}
+      onChange={event => {
+        const file = event.currentTarget.files?.[0];
+        event.currentTarget.value = '';
+        if (file) void read(file);
+      }} />
+    <button type="button" className={button} disabled={disabled || reading} onClick={() => input.current?.click()}>
+      <FileInput size={15} aria-hidden />{reading ? 'Reading document…' : 'Import document'}
+    </button>
+    <span className={'text-xs ' + subtle}>Review the draft before saving. Use UTF-8 .md, .txt or .json up to 64 KiB.</span>
+    {problem && <p role="alert" className="text-sm text-red-700 dark:text-red-300">{problem}</p>}
+  </div>;
+}
+
+export function TaskEditor({draft, folder, saving, error, conflict, edit, save, close, reload, children}: {
   draft: Draft; folder: AssetFolder; saving: boolean; error?: string; conflict: boolean;
   edit: (draft: Draft) => void; save: () => void; close: () => void; reload: () => void;
+  children?: ReactNode;
 }) {
   const saved = draft.saved?.file;
   const size = new TextEncoder().encode(draft.content).length;
@@ -40,6 +94,8 @@ export function TaskEditor({draft, folder, saving, error, conflict, edit, save, 
         Use a short name ending in .txt, .md or .json. Start with a letter or number. No paths.
       </p>
     </div>}
+    <ImportDocument draft={draft} edit={edit} disabled={saving || conflict ||
+      (saved ? changed(draft) : !!draft.content)} />
     <div className="space-y-2">
       <label htmlFor="asset-text" className="block text-sm font-medium">File contents</label>
       <textarea id="asset-text" rows={12} readOnly={saving} spellCheck={false} autoComplete="off" autoCapitalize="off"
@@ -68,5 +124,10 @@ export function TaskEditor({draft, folder, saving, error, conflict, edit, save, 
       <button type="button" className={button} disabled={saving} onClick={close}>Cancel</button>
       <p className={'text-xs ' + subtle}>Only you can read this file. Changes stay in this tab until you save.</p>
     </div>
+    {children && <div className="min-w-0 space-y-1">
+      <p className={'text-xs ' + subtle}>{changed(draft) ? 'Save or discard your changes before editing or restoring another version.' :
+        'Edit a version as a draft, or restore it as a new saved version.'}</p>
+      {children}
+    </div>}
   </section>;
 }

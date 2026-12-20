@@ -2,10 +2,11 @@ import { ArrowLeft, LockKeyhole, RefreshCw } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { uiAuthHeaders } from '@/lib/client-auth';
 import { refreshComponentSettings } from '@/lib/use-component-settings';
-import type { AssetDocument, AssetFolder, AssetTaskListing } from '@/lib/task-assets/contract';
+import type { AssetChange, AssetDocument, AssetFolder, AssetTaskListing } from '@/lib/task-assets/contract';
 import { button, panel, subtle } from './display';
 import { FolderContents, TaskFolders } from './task-browser';
 import { changed, TaskEditor, type Draft } from './task-editor';
+import { TaskHistory } from './task-history';
 
 const endpoint = '/api/v1/artifacts/tasks';
 type Location = {task?: string; file?: string; q: string; page: number; attachmentPage: number};
@@ -19,7 +20,7 @@ class RequestError extends Error {
 
 // Keep one identity for the lifetime of a draft. Never replay text with a
 // replacement session's CSRF header, even if another tab just signed in.
-async function request<T>(url: string, signal: AbortSignal, identity: string, body?: {content: string; name?: string; version?: number}): Promise<T> {
+async function request<T>(url: string, signal: AbortSignal, identity: string, body?: AssetChange): Promise<T> {
   const current = () => {
     const headers = uiAuthHeaders();
     if (!identity || headers.Authorization || headers['X-PCP-CSRF'] !== identity) throw new RequestError('',true);
@@ -28,7 +29,7 @@ async function request<T>(url: string, signal: AbortSignal, identity: string, bo
   const response = await fetch(url, {
     cache:'no-store', redirect:'error', credentials:'same-origin', signal,
     headers:{...current(), ...(body && {'Content-Type':'application/json'})},
-    method:body ? body.version ? 'PATCH' : 'POST' : 'GET',
+    method:body ? 'version' in body ? 'PATCH' : 'POST' : 'GET',
     body:body && JSON.stringify(body),
   });
   if ([401,403,404].includes(response.status)) throw new RequestError('',true);
@@ -146,8 +147,26 @@ export function TaskFiles({active, onDirty}: {active: boolean; onDirty: (dirty: 
     content.current?.scrollIntoView({block:'nearest'});
   }
 
-  async function edit(id?: string, write = false) {
+  function failAccess() {
+    setDraft(undefined);
+    setNotice('');
+    setLoad({location,error:unavailable});
+    refreshComponentSettings();
+  }
+
+  async function readHistory<T>(query: string, signal: AbortSignal) {
+    if (!draft?.saved || !active || document.hidden || !path) throw new RequestError();
+    try {
+      return await request<T>(path+'/'+encodeURIComponent(draft.saved.file.id)+'?'+query,signal,identity.current);
+    } catch (reason) {
+      if (!signal.aborted && reason instanceof RequestError && reason.lostAccess) failAccess();
+      throw reason;
+    }
+  }
+
+  async function edit(id?: string, write = false, restoreVersion?: number) {
     if (pending.current || !folder || !active || document.hidden || !path) return;
+    if (restoreVersion !== undefined && (!write || !draft?.saved || stale || conflict || dirty)) return;
     setError(undefined);
     setNotice('');
     if (!id && !write) {
@@ -161,13 +180,20 @@ export function TaskFiles({active, onDirty}: {active: boolean; onDirty: (dirty: 
     const timeout = window.setTimeout(() => controller.abort(),30000);
     setSaving(true);
     try {
-      const body = write && draft ? (draft.saved
-        ? {version:draft.saved.file.version,content:draft.content} : {name:draft.name,content:draft.content}) : undefined;
+      let body: AssetChange | undefined;
+      if (write && draft) {
+        if (!draft.saved) body = {name:draft.name,content:draft.content};
+        else if (restoreVersion !== undefined) body = {version:draft.saved.file.version,restore_version:restoreVersion};
+        else body = {version:draft.saved.file.version,content:draft.content};
+      }
       const url = path + (id ? '/'+encodeURIComponent(id) : '');
       const doc = await request<AssetDocument>(url,controller.signal,identity.current,body);
       if (!doc.file?.id || (id && doc.file.id !== id) || typeof doc.content !== 'string') throw new RequestError();
       if (write) {
-        navigate({...location}, 'Saved ' + doc.file.name + ' · Version ' + doc.file.version);
+        // A conflict in a direct-link editor can be resolved as a new file.
+        // Keep the preview on the document that was actually saved.
+        navigate({...location,file:location.file ? doc.file.id : undefined},
+          'Saved ' + doc.file.name + ' · Version ' + doc.file.version);
       } else {
         // Another tab can save after listing or before a conflict reload.
         // Recheck the folder (including quotas) before enabling another edit.
@@ -180,11 +206,8 @@ export function TaskFiles({active, onDirty}: {active: boolean; onDirty: (dirty: 
         requestAnimationFrame(() => document.getElementById('asset-text')?.focus());
       }
     } catch (reason) {
-      if (reason instanceof RequestError && reason.lostAccess) {
-        setDraft(undefined);
-        setLoad({location,error:unavailable});
-        refreshComponentSettings();
-      } else if (reason instanceof RequestError && reason.code === 'VERSION_CONFLICT') setConflict(true);
+      if (reason instanceof RequestError && reason.lostAccess) failAccess();
+      else if (reason instanceof RequestError && reason.code === 'VERSION_CONFLICT') setConflict(true);
       else {
         const messages: Record<string,string> = {
           NAME_CONFLICT:'This filename is already in use. Choose another name.',
@@ -207,7 +230,7 @@ export function TaskFiles({active, onDirty}: {active: boolean; onDirty: (dirty: 
     <header className="flex flex-wrap items-start justify-between gap-2">
       <div className="space-y-1">
         <h2 className="flex items-center gap-2 text-lg font-semibold"><LockKeyhole size={17} aria-hidden />Private task files</h2>
-        <p className={'max-w-2xl text-sm ' + subtle}>Keep project files in Git and sync them to your remote. Save only short, task-specific text here.</p>
+        <p className={'max-w-2xl text-sm ' + subtle}>Keep project files in Git. Save a private copy of development notes and task-specific text here.</p>
       </div>
       {!draft && <button type="button" className={button} disabled={!current || saving}
         onClick={() => navigate({...location})}><RefreshCw size={15} aria-hidden />Refresh task files</button>}
@@ -230,19 +253,32 @@ export function TaskFiles({active, onDirty}: {active: boolean; onDirty: (dirty: 
           </p>}
           {!draft && error && <p role="alert" className="text-sm text-red-700 dark:text-red-300">{error}</p>}
           {saving && !draft && <p role="status">Opening file…</p>}
-          {current.preview ? <article aria-label="Task file preview" className={panel+' space-y-3 p-4 [overflow-wrap:anywhere]'}>
-            <button type="button" className={button} onClick={() => navigate({...location,file:undefined})}>
+          {current.preview && !draft ? <article aria-label="Task file preview" className={panel+' space-y-3 p-4 [overflow-wrap:anywhere]'}>
+            <button type="button" className={button} disabled={saving} onClick={() => navigate({...location,file:undefined})}>
               <ArrowLeft size={15} aria-hidden />Open task folder
             </button>
             <h3 className="font-semibold">{current.preview.file.name}</h3>
             <p className={'text-sm ' + subtle}>Version {current.preview.file.version} · Read only</p>
             <pre className="whitespace-pre-wrap text-sm leading-6">{current.preview.content}</pre>
+            <button type="button" className={button} disabled={saving || !data.storage.mounted}
+              onClick={() => void edit(current.preview?.file.id)}>Open editor</button>
           </article> : folder ? draft ?
             <TaskEditor draft={draft} folder={folder} saving={saving} error={error} conflict={!!stale || conflict}
               edit={next => {setDraft(next); setError(undefined); if (!next.saved) setConflict(false);}}
               close={() => {if (discard()) navigate({...location});}}
               reload={() => {if (discard()) void edit(draft.saved?.file.id);}}
-              save={() => void edit(draft.saved?.file.id,true)} />
+              save={() => void edit(draft.saved?.file.id,true)}>
+              {draft.saved && <TaskHistory file={draft.saved.file} task={folder.task}
+                disabled={saving || dirty || !!stale || conflict || !folder.storage.mounted}
+                read={readHistory} conflict={() => setConflict(true)}
+                edit={text => {
+                  if (pending.current || dirty || stale || conflict || document.hidden) return;
+                  setError(undefined);
+                  setDraft({...draft,content:text});
+                  requestAnimationFrame(() => document.getElementById('asset-text')?.focus());
+                }}
+                restore={version => edit(draft.saved?.file.id,true,version)} />}
+            </TaskEditor>
             : <FolderContents folder={folder} path={path} open={id => void edit(id)}
                 page={attachmentPage => navigate({...location,attachmentPage})} />
           : 'tasks' in data && <TaskFolders data={data} q={location.q}
