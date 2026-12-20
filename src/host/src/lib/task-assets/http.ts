@@ -1,3 +1,4 @@
+import { oidcMember } from '@/lib/oidc-access';
 import { sql } from 'drizzle-orm';
 import { NextResponse, type NextRequest } from 'next/server';
 import { componentAvailable } from '../component-settings';
@@ -40,7 +41,6 @@ async function authorize(tx: LifecycleTx, request: NextRequest, actor: Extract<U
   const cookie = request.cookies.get(SESSION_COOKIE)?.value;
   const csrf = request.headers.get(CSRF_HEADER);
   if (!cookie || (write && !csrf)) denied();
-  const group = process.env.PCP_OIDC_REQUIRED_GROUP;
   // Recheck the exact identity, including CSRF after reading the body. The
   // user's current grants and preferences are locked through publication.
   const [allowed] = await tx.execute(sql`
@@ -48,8 +48,7 @@ async function authorize(tx: LifecycleTx, request: NextRequest, actor: Extract<U
     WHERE w.id_hash=${sha256Hex(cookie)} AND w.user_id=${actor.userId}
       AND w.expires_at>clock_timestamp() AND u.is_admin=${actor.isAdmin}
       AND u.component_preferences->'contextartifacts' IS DISTINCT FROM 'false'::jsonb
-      ${group ? sql`AND jsonb_typeof(u.groups_json)='array'
-        AND u.groups_json @> ${JSON.stringify([group])}::text::jsonb` : sql``}
+      AND ${oidcMember({strict:true})}
       ${write ? sql`AND w.csrf_hash=${sha256Hex(csrf!)}` : sql``}
     FOR SHARE OF u,w`);
   if (!allowed) denied();
