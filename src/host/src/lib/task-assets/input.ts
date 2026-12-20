@@ -1,4 +1,4 @@
-import { assetLimits, validAssetName } from './contract';
+import { assetLimits, type AssetChange, validAssetName, validAssetText } from './contract';
 
 export class AssetError extends Error {
   constructor(public status: number, public code: string, message: string) {
@@ -27,15 +27,29 @@ export function validateId(value: string, uuid = false) {
   if (!allowed.test(value)) invalid();
 }
 
+function validVersion(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 && value <= assetLimits.changes;
+}
+
+function readVersion(value: string | null) {
+  if (value === null) return undefined;
+  if (!/^[1-9]\d{0,3}$/.test(value) || !validVersion(Number(value))) invalid();
+  return Number(value);
+}
+
 export function filters(query: URLSearchParams, ...allowed: string[]) {
   for (const key of query.keys()) {
     if (!allowed.includes(key) || query.getAll(key).length !== 1) invalid();
   }
   const page = query.get('page') ?? query.get('attachment_page') ?? '1';
   const q = query.get('q') ?? '';
+  const history = query.has('history');
+  const before = readVersion(query.get('before'));
+  const version = readVersion(query.get('version'));
   if (!/^[1-9]\d{0,8}$/.test(page) || q.length > 160 || /[\x00-\x1f\x7f]/.test(q) ||
-      (query.has('download') && query.get('download') !== '1')) invalid();
-  return {page: Number(page), q: q.trim(), download: query.has('download')};
+      (history && (query.get('history') !== '1' || version !== undefined)) || (before && !history) ||
+      (query.has('download') && (query.get('download') !== '1' || history || version !== undefined))) invalid();
+  return {page: Number(page), q: q.trim(), download: query.has('download'), history, before, version};
 }
 
 // Even fully escaped JSON fits in this buffer. Never buffer an arbitrary stream.
@@ -69,15 +83,14 @@ async function readBody(request: Request) {
   }
 }
 
-export type Change = {content: string} & ({name: string} | {version: number});
-
-export async function change(request: Request): Promise<Change> {
+export async function change(request: Request): Promise<AssetChange> {
   const item = await readBody(request);
-  if (!item || typeof item !== 'object' || Array.isArray(item) || Object.keys(item).length !== 2 ||
-      typeof item.content !== 'string' || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ud800-\udfff]/u.test(item.content)) invalid();
+  if (!item || typeof item !== 'object' || Array.isArray(item) || Object.keys(item).length !== 2) invalid();
+  if (request.method === 'PATCH' && validVersion(item.version) && validVersion(item.restore_version) &&
+      item.restore_version < item.version) return {version: item.version, restore_version: item.restore_version};
+  if (!validAssetText(item.content)) invalid();
   if (Buffer.byteLength(item.content) > assetLimits.bytes) tooLarge();
   if (request.method === 'POST' && validAssetName(item.name)) return {name: item.name, content: item.content};
-  if (request.method === 'PATCH' && Number.isSafeInteger(item.version) &&
-      item.version > 0 && item.version <= assetLimits.changes) return {version: item.version, content: item.content};
+  if (request.method === 'PATCH' && validVersion(item.version)) return {version: item.version, content: item.content};
   invalid();
 }

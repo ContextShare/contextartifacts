@@ -44,6 +44,14 @@ export type AssetFolder = {
 };
 
 export type AssetDocument = {file: TaskAsset; content: string};
+export type AssetRevision = Pick<TaskAsset, 'version' | 'sha256' | 'size' | 'updated_at'>;
+export type AssetHistory = {id: string; current_version: number; items: AssetRevision[]; next: string | null};
+export type AssetChange = {name: string; content: string} | {version: number; content: string} |
+  {version: number; restore_version: number};
+
+export function validAssetText(value: unknown): value is string {
+  return typeof value === 'string' && !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ud800-\udfff]/u.test(value);
+}
 
 // Only a label and download suggestion. No part of a name is used as a path.
 export function validAssetName(value: unknown): value is string {

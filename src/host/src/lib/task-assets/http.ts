@@ -8,7 +8,7 @@ import { CSRF_HEADER, SESSION_COOKIE, sha256Hex } from '../web-session';
 import { validAssetName } from './contract';
 import { AssetError, change, filters, validateId } from './input';
 import { readAsset, readAttachment, taskStorage } from './storage';
-import { attachment, findFile, folder, listing, lockTask, save } from './store';
+import { attachment, findFile, folder, history, listing, lockTask, readDocument, save } from './store';
 
 type Target = {task_id?: string; id?: string; attachment_id?: string};
 const headers = {'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff'};
@@ -67,8 +67,8 @@ export async function taskAssets(request: NextRequest, target: Target = {}) {
     if (task !== undefined) validateId(task);
     if (id !== undefined) validateId(id, true);
     if (media !== undefined) validateId(media);
-    const allowed = write || media ? [] : id ? ['download'] : task ? ['attachment_page'] : ['page','q'];
-    const {page, q, download: asFile} = filters(request.nextUrl.searchParams,...allowed);
+    const allowed = write || media ? [] : id ? ['download','history','before','version'] : task ? ['attachment_page'] : ['page','q'];
+    const {page, q, download: asFile, history: listVersions, before, version} = filters(request.nextUrl.searchParams,...allowed);
     const body = write ? await change(request) : undefined;
 
     return await db.transaction(async tx => {
@@ -79,17 +79,18 @@ export async function taskAssets(request: NextRequest, target: Target = {}) {
         const {configured, mounted} = await taskStorage(false);
         response = json({...await listing(tx, actor, q, page), storage: {configured, mounted}});
       } else if (body) {
-        const file = await save(tx, actor, task, id, body);
-        response = json({file, content: body.content});
+        response = json(await save(tx, actor, task, id, body));
       } else if (media) {
         const file = await attachment(tx, actor, task, media);
         const bytes = await readAttachment(file.sha256, file.size);
         response = download(bytes, mediaName(file.name, file.mime));
-      } else if (id) {
+      } else if (id && asFile) {
         const file = await findFile(tx, actor, task, id);
         const bytes = await readAsset(actor.userId, task, file.sha256, file.size);
-        response = asFile ? download(bytes, validAssetName(file.name) ? file.name : 'note.txt')
-          : json({file, content: new TextDecoder('utf-8', {fatal: true, ignoreBOM: true}).decode(bytes)});
+        response = download(bytes, validAssetName(file.name) ? file.name : 'note.txt');
+      } else if (id) {
+        response = json(listVersions ? await history(tx, actor, task, id, before)
+          : await readDocument(tx, actor, task, id, version));
       } else {
         const {configured, mounted} = await taskStorage(false);
         response = json({...await folder(tx, actor, task, page), storage: {configured, mounted}});

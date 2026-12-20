@@ -4,8 +4,11 @@ import type { AttachmentFile } from '../artifacts';
 import { visibleSessionsFilter } from '../session-access';
 import type { LifecycleTx } from '../session-writer-lock';
 import type { UiActor } from '../ui-auth';
-import { assetLimits, type AssetFolder, type AssetTaskListing, type TaskAsset } from './contract';
-import { AssetError, type Change, quota } from './input';
+import {
+  assetLimits, type AssetChange, type AssetDocument, type AssetFolder, type AssetHistory,
+  type AssetRevision, type AssetTaskListing, type TaskAsset,
+} from './contract';
+import { AssetError, quota } from './input';
 import { digest, readAsset, storeAsset } from './storage';
 
 type Owner = Extract<UiActor, {kind: 'user'}>;
@@ -104,6 +107,39 @@ export async function findFile(tx: LifecycleTx, actor: Owner, task: string, id: 
   return file;
 }
 
+const revisionFields = sql`version, sha256, size_bytes AS size, saved_at AS updated_at`;
+
+export async function history(tx: LifecycleTx, actor: Owner, task: string, id: string, before?: number): Promise<AssetHistory> {
+  const file = await findFile(tx, actor, task, id);
+  const rows = await tx.execute<AssetRevision>(sql`SELECT ${revisionFields} FROM task_asset_versions
+    WHERE asset_id=${file.id}::uuid AND version<=${file.version}
+      ${before ? sql`AND version<${before}` : sql``}
+    ORDER BY version DESC LIMIT ${limit + 1}`);
+  return {id: file.id, current_version: file.version, items: rows.slice(0, limit),
+    next: rows.length > limit ? String(rows[limit-1].version) : null};
+}
+
+// The caller holds both the owner-scoped file lock and its task lock. A
+// version can select only one of that file's recorded objects, never a hash
+// supplied by a browser or guessed from other bytes in the same directory.
+async function revision(tx: LifecycleTx, file: TaskAsset, version: number) {
+  if (version > file.version) missing();
+  const [item] = await tx.execute<AssetRevision>(sql`SELECT ${revisionFields} FROM task_asset_versions
+    WHERE asset_id=${file.id}::uuid AND version=${version} FOR SHARE`);
+  if (!item) missing();
+  return {...file, ...item};
+}
+
+async function readText(actor: Owner, task: string, file: TaskAsset): Promise<AssetDocument> {
+  const bytes = await readAsset(actor.userId, task, file.sha256, file.size);
+  return {file, content: new TextDecoder('utf-8', {fatal: true, ignoreBOM: true}).decode(bytes)};
+}
+
+export async function readDocument(tx: LifecycleTx, actor: Owner, task: string, id: string, version?: number) {
+  const file = await findFile(tx, actor, task, id);
+  return readText(actor, task, version ? await revision(tx, file, version) : file);
+}
+
 function versionConflict(): never {
   throw new AssetError(409, 'VERSION_CONFLICT', 'This file has changed. Reload the saved version before editing again.');
 }
@@ -112,24 +148,29 @@ function nameConflict(): never {
   throw new AssetError(409, 'NAME_CONFLICT', 'This task already has a file with that name.');
 }
 
-export async function save(tx: LifecycleTx, actor: Owner, task: string, id: string | undefined, input: Change) {
+export async function save(tx: LifecycleTx, actor: Owner, task: string, id: string | undefined, input: AssetChange): Promise<AssetDocument> {
   const owner = actor.userId;
-  const bytes = Buffer.from(input.content);
-  const sha = digest(bytes);
+  let previous: TaskAsset | undefined;
+  let content: string;
   if ('name' in input) {
     const [duplicate] = await tx.execute(sql`SELECT 1 FROM task_assets
       WHERE owner_user_id=${owner} AND task_id=${task} AND lower(name)=lower(${input.name}::text)`);
     if (duplicate) nameConflict();
+    content = input.content;
   } else {
     if (!id) missing();
-    const file = await findFile(tx, actor, task, id);
-    if (file.version !== input.version) versionConflict();
-    if (file.sha256 === sha) {
-      // An explicit save of unchanged text neither consumes quota nor repairs
-      // damaged storage by overwriting it. Confirm the existing object first.
-      await readAsset(owner, task, sha, file.size);
-      return file;
-    }
+    previous = await findFile(tx, actor, task, id);
+    if (previous.version !== input.version) versionConflict();
+    content = 'restore_version' in input
+      ? (await readText(actor, task, await revision(tx, previous, input.restore_version))).content
+      : input.content;
+  }
+  const bytes = Buffer.from(content);
+  const sha = digest(bytes);
+  if (previous?.sha256 === sha && !('restore_version' in input)) {
+    // Unchanged edits are free. Explicit restores always record a new
+    // revision, including when two versions happen to have equal bytes.
+    return readText(actor, task, previous);
   }
 
   const [usage] = await tx.execute<{files: number; bytes: number; changes: number}>(sql`
@@ -154,5 +195,5 @@ export async function save(tx: LifecycleTx, actor: Owner, task: string, id: stri
     versionConflict();
   }
   await storeAsset(owner, task, bytes);
-  return file;
+  return {file, content};
 }
