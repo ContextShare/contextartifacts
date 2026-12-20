@@ -8,7 +8,7 @@ The full application imports the reviewed [host sources](src/host) and their
 tests from the versioned package. The core build verifies every destination
 and checksum before compiling. Host modules run inside the authenticated
 application with its existing database, authorization and audit boundaries.
-The plain build excludes these modules. Core 0.4.52 or newer in the 0.4
+The plain build excludes these modules. Core 0.4.54 or newer in the 0.4
 series supports this integration.
 
 The original implementation and history through
@@ -17,9 +17,19 @@ remain available for comparison. Make feature changes in this repository.
 Run `npm test` for the library. The core integration suite runs the host
 tests from the packaged sources against a disposable database.
 
+## Version history
+
+In a private task file, open **Document history** to preview previous
+versions of Markdown, text or JSON. Edit a version as a draft or restore
+it as a new version. The owner and task remain fixed. Core migration 056
+records the current pointer for existing files and each subsequent write.
+Existing message attachments remain read-only.
+
+The history view uses the pinned ContextShare CDK in `lib/ui/history.tsx`.
+
 ## Library entry point
 
-Version 0.2.0 normalizes a single inbound voice recording to a minimal PCM
+Version 0.3.0 normalizes a single inbound voice recording to a minimal PCM
 WAV. It is a dependency-free Node.js 22 ESM library. It runs entirely in
 memory, without storage, playback, account access or network calls.
 
