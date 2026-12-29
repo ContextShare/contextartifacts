@@ -21,13 +21,25 @@ describe('Private task input accepts only bounded, explicitly entered UTF-8 text
     }
   });
   it('allows plain labels and rejects paths, control characters, hidden and executable names', () => {
-    for (const name of ['notes.txt','My hand-off.md','Résumé 2.JSON','备忘录.txt','a'.repeat(92)+'.txt']) {
+    for (const name of ['notes.txt','My hand-off.md','Résumé 2.JSON','x.html','Draft.HTML','备忘录.txt','a'.repeat(92)+'.txt']) {
       expect(validAssetName(name)).toBe(true);
     }
-    for (const value of [null,42,'', 'note','x.exe','x.html','x.svg','.env.txt',' foo.txt','foo .txt','aux.md',
+    for (const value of [null,42,'', 'note','x.exe','x.html.exe','x.svg','x.htm','.env.txt',' foo.txt','foo .txt','aux.md',
       'NUL.txt','con.work.md','lpt1.txt','com¹.json','a:note.txt','x..md','x /x.md','a\\b.txt','../notes.txt',
       'foo%2f.txt','file.txt\r\n','f\u202e.md','a'.repeat(93)+'.txt','界'.repeat(80)+'.txt']) {
       expect(validAssetName(value)).toBe(false);
+    }
+  });
+
+  it('requires a complete pin and rejects repeat keys or selectors on a download', () => {
+    const parse = (q:string) => filters(new URLSearchParams(q),'history','version','download','approval_id','sha256');
+    const approval = 'def53964-e157-4a6b-9c29-e83f312af506';
+    const sha256 = 'a'.repeat(64);
+    const q = 'version=1&sha256='+sha256+'&approval_id='+approval;
+    expect(parse(q)).toMatchObject({version:1,approval,sha256});
+    for (const bad of [q+'&download=1',q+'&history=1',q+'&sha256='+sha256,q+'&approval_id='+approval,
+      'sha256='+sha256,'version=1&approval_id='+approval,'version=1&sha256=bad',q+'oops']) {
+      expect(() => parse(bad)).toThrow();
     }
   });
 

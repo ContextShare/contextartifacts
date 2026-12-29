@@ -435,4 +435,27 @@ describe.skipIf(!enabled)('Owner-only task files (disposable PostgreSQL and temp
     expect((await json<AssetFolder>({task:opts.task})).files).toEqual([]);
     expect(await readdir(outside)).toEqual([]);
   });
+  it('isolates HTML file versions by owner and task and never serves executable HTML', async () => {
+    const task = 'isolated-' + randomUUID();
+    await raw`INSERT INTO tasks(id,title,owner_user_id) VALUES (${task},'Preview','member')`;
+    const content = '<details><summary>Example</summary>Private draft</details>';
+    const {file} = await create(task,'example.html',content);
+    const id = file.id;
+    const query = '?version=1&sha256='+file.sha256;
+    await json({task,id,body:{version:1,content:'<p>New head</p>'}});
+    const result = await call({task,id,query});
+    expect(result.headers.get('content-type')).toContain('application/json');
+    expect(result.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(await result.json()).toMatchObject({file,content});
+    await json({task,id,query:'?version=2&sha256='+file.sha256},404);
+    await json({task:'two',id,query},404);
+    await json({task,id,query,account:other},404);
+    await json({task,id,query,account:admin},404);
+    await json({task,id,query:query+'&approval_id='+randomUUID()},404);
+    const source = await call({task,id,query:'?download=1'});
+    expect(source.headers.get('content-disposition')).toContain('example.html.txt');
+    expect(source.headers.get('content-type')).toBe('application/octet-stream');
+    expect(source.headers.get('content-security-policy')).toContain('sandbox');
+  });
+
 });
