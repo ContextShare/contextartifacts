@@ -2,7 +2,8 @@ import { HistoryConflictError, VersionHistory } from '@cdk/history';
 import {
   assetLimits, type AssetDocument, type AssetHistory, type AssetRevision, type AssetTask, type TaskAsset,
 } from '@/lib/task-assets/contract';
-import { bytes, subtle } from './display';
+import { previewLink } from '@/lib/artifact-preview';
+import { button, bytes, subtle } from './display';
 
 type Props = {
   file: TaskAsset;
@@ -51,6 +52,10 @@ export function TaskHistory({file, task, disabled, read, conflict, edit, restore
         {doc.content || 'Empty file.'}
       </pre>
       <p className={'break-all text-xs ' + subtle}>SHA-256 · <code>{item.sha256}</code></p>
+      {/\.(json|html)$/i.test(file.name) && <a className={button} target="_blank" rel="noopener noreferrer"
+        href={previewLink({task:task.id,pin:{asset_id:file.id,version:item.version,sha256:item.sha256}})}>
+        Preview version {item.version} in Artifacts
+      </a>}
       {!fits(item) && item.version !== file.version && <p className="text-sm text-amber-800 dark:text-amber-200">
         Restoring this version would exceed the task’s private storage limit.
       </p>}

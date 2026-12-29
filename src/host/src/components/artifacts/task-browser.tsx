@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import Link from 'next/link';
-import { Download, FilePlus2, FileText, Folder, Paperclip, Search } from 'lucide-react';
+import { previewLink } from '@/lib/artifact-preview';
+import { Download, Eye, FilePlus2, FileText, Folder, Paperclip, Search } from 'lucide-react';
 import { assetLimits, type AssetFolder, type AssetTaskListing } from '@/lib/task-assets/contract';
 import { button, bytes, control, divider, hover, Pager, panel, primary, subtle } from './display';
 
@@ -74,6 +75,9 @@ export function FolderContents({folder, path, open, page}: {
             </span>
           </span>
         </button>
+        {storage.mounted && /\.(json|html)$/i.test(file.name) && <a className={button}
+          href={previewLink({task:task.id,pin:{asset_id:file.id,version:file.version,sha256:file.sha256}})}
+          aria-label={'Preview ' + file.name} title="Preview saved version"><Eye size={16} aria-hidden /></a>}
         {storage.mounted && <a className={button} download href={path+'/'+file.id+'?download=1'}
           aria-label={'Download ' + file.name} title="Download"><Download size={15} aria-hidden /></a>}
       </li>)}</ul>

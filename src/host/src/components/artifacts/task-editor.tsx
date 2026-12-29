@@ -1,5 +1,7 @@
-import { FileInput, Save, X } from 'lucide-react';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { ArtifactPreview } from '@/components/artifact-preview';
+import { visualFor } from '@/lib/artifact-preview';
+import { Eye, FileInput, Save, X } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { assetLimits, validAssetName, validAssetText, type AssetDocument, type AssetFolder } from '@/lib/task-assets/contract';
 import { button, bytes, control, panel, primary, subtle } from './display';
 
@@ -26,8 +28,8 @@ function ImportDocument({draft, edit, disabled}: {
   async function read(file: File) {
     if (disabled || reading) return;
     setProblem('');
-    if (!/\.(md|txt|json)$/i.test(file.name) || file.size > assetLimits.bytes) {
-      setProblem('Choose a Markdown, text or JSON document up to 64 KiB.');
+    if (!/\.(md|txt|json|html)$/i.test(file.name) || file.size > assetLimits.bytes) {
+      setProblem('Choose a Markdown, text, HTML or JSON document up to 64 KiB.');
       return;
     }
     const request = ++sequence.current;
@@ -46,7 +48,7 @@ function ImportDocument({draft, edit, disabled}: {
   }
 
   return <div className="flex flex-wrap items-center gap-2">
-    <input ref={input} type="file" hidden accept=".md,.txt,.json" disabled={disabled || reading}
+    <input ref={input} type="file" hidden accept=".md,.txt,.json,.html" disabled={disabled || reading}
       onChange={event => {
         const file = event.currentTarget.files?.[0];
         event.currentTarget.value = '';
@@ -55,7 +57,7 @@ function ImportDocument({draft, edit, disabled}: {
     <button type="button" className={button} disabled={disabled || reading} onClick={() => input.current?.click()}>
       <FileInput size={15} aria-hidden />{reading ? 'Reading document…' : 'Import document'}
     </button>
-    <span className={'text-xs ' + subtle}>Review the draft before saving. Use UTF-8 .md, .txt or .json up to 64 KiB.</span>
+    <span className={'text-xs ' + subtle}>Review the draft before saving. Use UTF-8 .md, .txt, .html or .json up to 64 KiB.</span>
     {problem && <p role="alert" className="text-sm text-red-700 dark:text-red-300">{problem}</p>}
   </div>;
 }
@@ -66,6 +68,8 @@ export function TaskEditor({draft, folder, saving, error, conflict, edit, save, 
   children?: ReactNode;
 }) {
   const saved = draft.saved?.file;
+  const [preview, show] = useState(false);
+  const visual = useMemo(() => visualFor(draft.name,draft.content),[draft.name,draft.content]);
   const size = new TextEncoder().encode(draft.content).length;
   const task = folder.task;
   const tooBig = size > assetLimits.bytes;
@@ -91,7 +95,7 @@ export function TaskEditor({draft, folder, saving, error, conflict, edit, save, 
         aria-describedby="asset-name-help" aria-invalid={!!draft.name && !validName}
         onChange={event => edit({...draft,name:event.target.value})} />
       <p id="asset-name-help" className={'text-xs ' + (draft.name && !validName ? 'text-red-600 dark:text-red-300' : subtle)}>
-        Use a short name ending in .txt, .md or .json. Start with a letter or number. No paths.
+        Use a short name ending in .txt, .md, .html or .json. Start with a letter or number. No paths.
       </p>
     </div>}
     <ImportDocument draft={draft} edit={edit} disabled={saving || conflict ||
@@ -108,6 +112,12 @@ export function TaskEditor({draft, folder, saving, error, conflict, edit, save, 
         {tooBig && ' · Shorten the text before saving.'}
       </p>
     </div>
+    {visual && <div className="space-y-3">
+      <button type="button" aria-expanded={preview} className={button} onClick={() => show(!preview)}>
+        <Eye size={16} aria-hidden /> {preview ? 'Hide preview' : changed(draft) ? 'Preview draft' : 'Preview file'}
+      </button>
+      {preview && <ArtifactPreview key={draft.name + ':' + draft.content} visual={visual} />}
+    </div>}
     {conflict ? <div role="alert" className="space-y-2 rounded-lg bg-amber-50 p-3 text-sm text-amber-950 dark:bg-amber-950 dark:text-amber-100">
       <p>A newer version was saved. Your draft is still here. Save it under a new name or reload the saved version.</p>
       <div className="flex flex-wrap gap-2">

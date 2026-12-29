@@ -1,9 +1,12 @@
-import { ArrowLeft, LockKeyhole, RefreshCw } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { ArrowLeft, Code2, Eye, LockKeyhole, RefreshCw } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { ArtifactPreview } from '@/components/artifact-preview';
+import { usePinnedArtifact } from '@/components/pinned-artifact';
+import { previewLink, previewSource, visualFor, type PreviewDocument, type PreviewSource } from '@/lib/artifact-preview';
 import { uiAuthHeaders } from '@/lib/client-auth';
 import { refreshComponentSettings } from '@/lib/use-component-settings';
 import type { AssetChange, AssetDocument, AssetFolder, AssetTaskListing } from '@/lib/task-assets/contract';
-import { button, panel, subtle } from './display';
+import { button, panel, selected, subtle } from './display';
 import { FolderContents, TaskFolders } from './task-browser';
 import { changed, TaskEditor, type Draft } from './task-editor';
 import { TaskHistory } from './task-history';
@@ -39,6 +42,46 @@ async function request<T>(url: string, signal: AbortSignal, identity: string, bo
   return payload;
 }
 
+function FileContents({doc}: {doc: PreviewDocument}) {
+  const [source, setSource] = useState(false);
+  const visual = useMemo(() => visualFor(doc.file.name,doc.content),[doc]);
+  return <>
+    {visual && <div role="group" aria-label="File view" className="flex flex-wrap gap-2">
+      <button className={button + (!source ? ' ' + selected : '')} type="button" aria-pressed={!source} onClick={() => setSource(false)}>
+        <Eye size={15} aria-hidden /> Preview
+      </button>
+      <button className={button + (source ? ' ' + selected : '')} type="button" aria-pressed={source} onClick={() => setSource(true)}>
+        <Code2 size={15} aria-hidden /> Source
+      </button>
+    </div>}
+    {visual && !source ? <ArtifactPreview visual={visual} /> :
+      <pre tabIndex={0} aria-label="File source" className="overflow-auto whitespace-pre-wrap text-sm leading-6">{doc.content}</pre>}
+  </>;
+}
+
+function PinnedPreview({target,active}: {target: PreviewSource; active: boolean}) {
+  const {doc,error,reload} = usePinnedArtifact(target,active);
+  return <article aria-label="Task file preview" className={panel + ' min-w-0 space-y-3 p-3 [overflow-wrap:anywhere] sm:p-5'}>
+    <header className="flex flex-wrap items-center gap-2">
+      {target.approval && <a className={button} href={'/approvals?id=' + target.approval}>
+        <ArrowLeft size={15} aria-hidden /> Approval
+      </a>}
+      <a className={button} href={'/artifacts?task_id=' + encodeURIComponent(target.task)}>Open task folder</a>
+      <button className={button + ' ml-auto'} type="button" onClick={reload}>
+        <RefreshCw size={15} aria-hidden /> Refresh
+      </button>
+    </header>
+    {error ? <p role="alert">{error}</p> : !doc ? <p role="status">Opening saved version…</p> : <>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <h2 className="font-semibold">{doc.file.name}</h2>
+        <span className={subtle + ' text-sm'}>Version {doc.file.version} · Read only</span>
+      </div>
+      <FileContents doc={doc} />
+      <p className={subtle + ' break-all text-xs'}>SHA-256 · <code>{doc.file.sha256}</code></p>
+    </>}
+  </article>;
+}
+
 function initial(): Location {
   const params = new URLSearchParams(window.location.search);
   const task = params.get('task_id');
@@ -54,7 +97,16 @@ function taskUrl(id: string) {
   return /^[A-Za-z0-9_-][A-Za-z0-9._:-]{0,255}$/.test(id) ? endpoint + '/' + encodeURIComponent(id) : '';
 }
 
-export function TaskFiles({active, onDirty}: {active: boolean; onDirty: (dirty: boolean) => void}) {
+type FileProps = {active: boolean; onDirty: (dirty: boolean) => void};
+
+export function TaskFiles(props: FileProps) {
+  const [target] = useState(() => previewSource(new URLSearchParams(window.location.search)));
+  if (target === null) return <p role="alert">Artifacts can’t open this preview. Check the file, version and digest in the link.</p>;
+  if (target) return <PinnedPreview target={target} active={props.active} />;
+  return <FileBrowser {...props} />;
+}
+
+function FileBrowser({active, onDirty}: FileProps) {
   const [location,setLocation] = useState(initial);
   const [load,setLoad] = useState<Load>();
   const [draft,setDraft] = useState<Draft>();
@@ -259,7 +311,10 @@ export function TaskFiles({active, onDirty}: {active: boolean; onDirty: (dirty: 
             </button>
             <h3 className="font-semibold">{current.preview.file.name}</h3>
             <p className={'text-sm ' + subtle}>Version {current.preview.file.version} · Read only</p>
-            <pre className="whitespace-pre-wrap text-sm leading-6">{current.preview.content}</pre>
+            <FileContents doc={current.preview} />
+            <a href={previewLink({task:location.task!,pin:{asset_id:current.preview.file.id,
+              version:current.preview.file.version,sha256:current.preview.file.sha256}})}
+              className={button + ' mr-2'}>Open saved version</a>
             <button type="button" className={button} disabled={saving || !data.storage.mounted}
               onClick={() => void edit(current.preview?.file.id)}>Open editor</button>
           </article> : folder ? draft ?
