@@ -57,6 +57,6 @@ export function validAssetText(value: unknown): value is string {
 export function validAssetName(value: unknown): value is string {
   return typeof value === 'string' && value.length <= assetLimits.name &&
     value === value.normalize('NFC') && new TextEncoder().encode(value).length <= 240 &&
-    /^[\p{L}\p{N}][\p{L}\p{N}\p{M} _.-]*\.(?:txt|md|json)$/iu.test(value) &&
+    /^[\p{L}\p{N}][\p{L}\p{N}\p{M} _.-]*\.(?:txt|md|json|html)$/iu.test(value) &&
     !/(?:\.\.| \.)/.test(value) && !/^(?:con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])\./i.test(value);
 }

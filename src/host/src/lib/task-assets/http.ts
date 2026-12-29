@@ -1,3 +1,4 @@
+import { visibleDemo } from '@features/approval/server';
 import { oidcMember } from '@/lib/oidc-access';
 import { sql } from 'drizzle-orm';
 import { NextResponse, type NextRequest } from 'next/server';
@@ -66,8 +67,8 @@ export async function taskAssets(request: NextRequest, target: Target = {}) {
     if (task !== undefined) validateId(task);
     if (id !== undefined) validateId(id, true);
     if (media !== undefined) validateId(media);
-    const allowed = write || media ? [] : id ? ['download','history','before','version'] : task ? ['attachment_page'] : ['page','q'];
-    const {page, q, download: asFile, history: listVersions, before, version} = filters(request.nextUrl.searchParams,...allowed);
+    const allowed = write || media ? [] : id ? ['download','history','before','version','sha256','approval_id'] : task ? ['attachment_page'] : ['page','q'];
+    const {page, q, download: asFile, history: listVersions, before, version, sha256, approval} = filters(request.nextUrl.searchParams,...allowed);
     const body = write ? await change(request) : undefined;
 
     return await db.transaction(async tx => {
@@ -86,7 +87,16 @@ export async function taskAssets(request: NextRequest, target: Target = {}) {
       } else if (id && asFile) {
         const file = await findFile(tx, actor, task, id);
         const bytes = await readAsset(actor.userId, task, file.sha256, file.size);
-        response = download(bytes, validAssetName(file.name) ? file.name : 'note.txt');
+        // Keep an untrusted HTML source inert when saved to disk as well.
+        const label = validAssetName(file.name) ? file.name : 'note.txt';
+        response = download(bytes, /\.html$/i.test(label) ? label + '.txt' : label);
+      } else if (id && sha256 && version) {
+        const missing = () => new AssetError(404, 'NOT_FOUND', 'The saved preview is unavailable for this task.');
+        const pin = {asset_id:id.toLowerCase(),version,sha256};
+        if (approval && !await visibleDemo(tx,actor,approval,task,pin)) throw missing();
+        const doc = await readDocument(tx,actor,task,id,version);
+        if (doc.file.sha256 !== sha256) throw missing();
+        response = json(doc);
       } else if (id) {
         response = json(listVersions ? await history(tx, actor, task, id, before)
           : await readDocument(tx, actor, task, id, version));

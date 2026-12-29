@@ -44,12 +44,17 @@ export function filters(query: URLSearchParams, ...allowed: string[]) {
   const page = query.get('page') ?? query.get('attachment_page') ?? '1';
   const q = query.get('q') ?? '';
   const history = query.has('history');
+  const sha256 = query.get('sha256') ?? undefined;
+  const approval = query.get('approval_id') ?? undefined;
+  if (approval !== undefined) validateId(approval, true);
+  if (approval !== undefined && !sha256) invalid();
+  if (sha256 !== undefined && (!query.has('version') || !/^[0-9a-f]{64}$/.test(sha256))) invalid();
   const before = readVersion(query.get('before'));
   const version = readVersion(query.get('version'));
   if (!/^[1-9]\d{0,8}$/.test(page) || q.length > 160 || /[\x00-\x1f\x7f]/.test(q) ||
       (history && (query.get('history') !== '1' || version !== undefined)) || (before && !history) ||
       (query.has('download') && (query.get('download') !== '1' || history || version !== undefined))) invalid();
-  return {page: Number(page), q: q.trim(), download: query.has('download'), history, before, version};
+  return {page: Number(page), q: q.trim(), download: query.has('download'), history, before, version, sha256, approval};
 }
 
 // Even fully escaped JSON fits in this buffer. Never buffer an arbitrary stream.
