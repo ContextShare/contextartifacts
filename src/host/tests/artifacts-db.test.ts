@@ -1,12 +1,11 @@
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { beforeAll, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 import { createHash, randomBytes } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
 import { resolve } from 'node:path';
-import { isolatedPostgres, type TestSql } from './isolated-postgres';
+import { postgresSuite, type TestSql } from './isolated-postgres';
+import { expectJson, expectStatus, loginPair } from './route-request';
 import type { ArtifactListing } from '../src/lib/artifacts';
 
-const database = isolatedPostgres('artifacts');
 const hash = (s: string) => createHash('sha256').update(s).digest('hex');
 type Browser = {sessionValue: string};
 const totals = {sessions: 3, references: 4, objects: 3, bytes: 33, folder_total: 3};
@@ -14,7 +13,7 @@ const noStorage = {configured: false, container: null, host: null, mounted: null
 const noMount = {configured: false, mounted: null};
 const day = (n: number) => new Date(Date.UTC(2026, 0, n));
 
-describe.skipIf(!database.enabled)('Artifacts file and folder catalogue (isolated PostgreSQL)', () => {
+postgresSuite('artifacts', 'Artifacts file and folder catalogue (isolated PostgreSQL)', database => {
   const token = randomBytes(32).toString('hex');
   const group = 'fixture "files"';
   let raw: TestSql;
@@ -28,8 +27,7 @@ describe.skipIf(!database.enabled)('Artifacts file and folder catalogue (isolate
       PCP_ARTIFACTS_ENABLED: 'true', PCP_OIDC_REQUIRED_GROUP: group,
       PCP_BREAK_GLASS_ADMIN_LOGIN: '0', PCP_BLOB_DIR: '', PCP_BLOB_HOST_DIR: '',
     });
-    const env = {...process.env, PCP_ADMIN_TOKEN: token};
-    execFileSync(process.execPath, ['scripts/deploy-init.js'], {env, stdio: 'pipe', timeout: 20000});
+    database.deploy(token);
     raw = database.connect();
     await raw`INSERT INTO users(id,oidc_issuer,oidc_sub,display_name,is_admin,groups_json)
       SELECT name,'https://id.test',name,name,name='admin',
@@ -65,35 +63,25 @@ describe.skipIf(!database.enabled)('Artifacts file and folder catalogue (isolate
     await attach('cross','alpha','Invalid reference.txt',400,7,'cross','private');
 
     web = await import('../src/lib/web-session');
-    member = await web.createWebSession('member');
-    admin = await web.createWebSession('admin');
-    empty = await web.createWebSession('empty');
-    paged = await web.createWebSession('paged');
+    [member, admin] = await loginPair(web.createWebSession, 'member', 'admin');
+    [empty, paged] = await loginPair(web.createWebSession, 'empty', 'paged');
     route = await import('../src/app/api/v1/artifacts/route');
   }, 30000);
 
-  afterAll(database.close);
-
-  async function read(query = '', auth: Browser | string | null = member, status = 200) {
+  function fileRequest(path: string, auth: Browser | string | null) {
     const headers: Record<string, string> = {};
     if (typeof auth === 'string') headers.authorization = 'Bearer ' + auth;
     else if (auth) headers.cookie = web.SESSION_COOKIE + '=' + auth.sessionValue;
-    const result = await route.GET(new NextRequest('https://pcp.test/api/v1/artifacts' + query, {headers}));
-    expect(result.headers.get('cache-control')).toBe('private, no-store');
-    const body = await result.json();
-    expect(result.status, body.code).toBe(status);
-    return body;
+    return new NextRequest('https://pcp.test/api/v1/' + path, {headers});
+  }
+
+  function read(query = '', auth: Browser | string | null = member, status = 200) {
+    return expectJson(route.GET(fileRequest('artifacts' + query, auth)), status, 'private, no-store');
   }
   const list = (query = '', auth?: Browser | string): Promise<ArtifactListing> => read(query, auth);
   async function storage(auth: Browser | string | null, status = 200, query = '') {
-    const headers = new Headers();
-    if (typeof auth === 'string') headers.set('authorization','Bearer ' + auth);
-    else if (auth) headers.set('cookie', web.SESSION_COOKIE + '=' + auth.sessionValue);
     const {GET} = await import('../src/app/api/v1/artifacts/storage/route');
-    const result = await GET(new NextRequest('https://pcp.test/api/v1/artifacts/storage' + query, {headers}));
-    expect(result.headers.get('cache-control')).toBe('private, no-store');
-    expect(result.status).toBe(status);
-    return result.json();
+    return expectJson(GET(fileRequest('artifacts/storage' + query, auth)), status, 'private, no-store');
   }
   const fileIds = async (query: string) => (await list(query)).files.map(f => f.id);
 
@@ -102,10 +90,7 @@ describe.skipIf(!database.enabled)('Artifacts file and folder catalogue (isolate
     const handler = files ? (await import('../src/app/api/v1/sessions/[id]/attachments/route')).GET
       : (await import('../src/app/api/v1/attachments/[id]/content/route')).GET;
     const path = files ? 'sessions/' + id + '/attachments' : 'attachments/' + id + '/content';
-    const headers = new Headers();
-    if (browser) headers.set('cookie', web.SESSION_COOKIE + '=' + browser.sessionValue);
-    const response = await handler(new NextRequest('https://pcp.test/api/v1/' + path, {headers}), {params: {id}});
-    expect(response.status).toBe(status);
+    const response = await expectStatus(handler(fileRequest(path, browser), {params: {id}}), status);
     if (status !== 200) expect(response.headers.get('x-accel-redirect')).toBeNull();
     return response;
   }

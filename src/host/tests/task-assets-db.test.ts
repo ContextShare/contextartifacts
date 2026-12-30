@@ -1,18 +1,17 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
-import { execFileSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { isolatedPostgres, type TestSql } from './isolated-postgres';
+import { expectJson, expectStatus, loginPair, type Login as Browser } from './route-request';
 import { assetLimits, type AssetDocument, type AssetFolder, type AssetHistory, type AssetTaskListing } from '../src/lib/task-assets/contract';
 import * as mount from '../src/lib/task-assets/mount';
 import * as input from '../src/lib/task-assets/input';
 import { digest } from '../src/lib/task-assets/storage';
 
 const database = isolatedPostgres('assets');
-type Browser = {sessionValue:string; csrfValue:string};
 type Options = {task?:string; id?:string; media?:string; query?:string; body?:unknown; account?:Browser|null; token?:string};
 const group = 'fixture "private"';
 const mediaBody = Buffer.from('synthetic task media');
@@ -45,8 +44,7 @@ describe.skipIf(process.platform !== 'linux' || !database.enabled)('Owner-only t
     vi.stubEnv('PCP_TASK_ASSET_HOST_DIR',host);
     vi.stubEnv('PCP_BLOB_DIR',blobs);
     vi.spyOn(mount,'isAssetMount').mockImplementation(async path => path === root);
-    const env = {...process.env,PCP_ADMIN_TOKEN:randomBytes(32).toString('hex')};
-    execFileSync(process.execPath,['scripts/deploy-init.js'],{env,stdio:'pipe',timeout:20000});
+    database.deploy(randomBytes(32).toString('hex'));
     raw = database.connect();
     await raw`INSERT INTO users(id,oidc_issuer,oidc_sub,display_name,is_admin,groups_json)
       SELECT name,'https://id.test',name,name,name='admin',jsonb_build_array(${group}::text)
@@ -70,8 +68,7 @@ describe.skipIf(process.platform !== 'linux' || !database.enabled)('Owner-only t
     await raw`INSERT INTO attachments(id,session_id,message_id,external_key,blob_sha256,upload_sha256,size_bytes,mime_type,filename)
       VALUES ('mismatch','valid','m-foreign','mismatch',${sha},${sha},${mediaBody.length},'image/webp','mismatch.webp')`;
     web = await import('../src/lib/web-session');
-    user = await web.createWebSession('member');
-    admin = await web.createWebSession('admin');
+    [user, admin] = await loginPair(web.createWebSession, 'member', 'admin');
     other = await web.createWebSession('other');
     list = await import('../src/app/api/v1/artifacts/tasks/route');
     folder = await import('../src/app/api/v1/artifacts/tasks/[task_id]/route');
@@ -87,13 +84,18 @@ describe.skipIf(process.platform !== 'linux' || !database.enabled)('Owner-only t
     }
   });
 
-  async function call({task: task_id, id, media: attachment_id, body, query = '', account = user, token}: Options) {
+  function accountHeaders(account: Browser | null, token?: string) {
     const headers = new Headers();
     if (account) {
       headers.set('cookie',web.SESSION_COOKIE + '=' + account.sessionValue);
       if (account.csrfValue) headers.set(web.CSRF_HEADER,account.csrfValue);
     }
     if (token) headers.set('authorization','Bearer ' + token);
+    return headers;
+  }
+
+  async function call({task: task_id, id, media: attachment_id, body, query = '', account = user, token}: Options) {
+    const headers = accountHeaders(account, token);
     const method = body === undefined ? 'GET' : id ? 'PATCH' : 'POST';
     if (body !== undefined) headers.set('content-type','application/json');
     const req = new NextRequest('https://pcp.test/api/v1/artifacts/tasks' + query,
@@ -105,12 +107,7 @@ describe.skipIf(process.platform !== 'linux' || !database.enabled)('Owner-only t
     expect(response.headers.get('cache-control')).toBe('private, no-store');
     return response;
   }
-  async function json<T = unknown>(opts: Options, status = 200): Promise<T> {
-    const response = await call(opts);
-    const value = await response.json();
-    expect(response.status,value?.code).toBe(status);
-    return value;
-  }
+  const json = <T = unknown>(opts: Options, status = 200): Promise<T> => expectJson(call(opts), status);
   const create = (task: string, name: string, content: string) => json<AssetDocument>({task,body:{name,content}});
 
   it('restricts discovery to current owned tasks and limits storage details to signed-in admins', async () => {
@@ -128,9 +125,8 @@ describe.skipIf(process.platform !== 'linux' || !database.enabled)('Owner-only t
     const {GET} = await import('../src/app/api/v1/artifacts/storage/route');
     const settings = async (browser: Browser) => {
       const headers = {cookie: web.SESSION_COOKIE+'='+browser.sessionValue};
-      const response = await GET(new NextRequest('https://pcp.test/api/v1/artifacts/storage',{headers}));
-      expect(response.status).toBe(200);
-      return (await response.json()).task;
+      const req = new NextRequest('https://pcp.test/api/v1/artifacts/storage', {headers});
+      return (await expectJson(GET(req))).task;
     };
     expect(await settings(user)).toMatchObject({host:null,container:root,available_bytes:null,capacity_bytes:null});
     expect(await settings(admin)).toMatchObject({host,container:root,mounted:true});
@@ -216,8 +212,7 @@ describe.skipIf(process.platform !== 'linux' || !database.enabled)('Owner-only t
       await json({task:'one',media},404);
     }
     for (const account of [admin,other]) await json({task:'one',media:'att-valid',account},404);
-    const response = await call({task:'one',media:'att-valid'});
-    expect(response.status).toBe(200);
+    const response = await expectStatus(call({task:'one',media:'att-valid'}), 200);
     expect(response.headers.get('content-disposition')).toContain('attachment;');
     expect(response.headers.get('x-accel-redirect')).toBeNull();
     expect(Buffer.from(await response.arrayBuffer())).toEqual(mediaBody);
@@ -476,12 +471,8 @@ describe.skipIf(process.platform !== 'linux' || !database.enabled)('Owner-only t
 
   async function pinFolder(query:string, body:unknown, account:Browser | null, token?:string) {
     const {POST} = await import('../src/app/api/v1/artifacts/approvals/route');
-    const headers = new Headers({'content-type':'application/json'});
-    if (account) {
-      headers.set('cookie',web.SESSION_COOKIE+'='+account.sessionValue);
-      if (account.csrfValue) headers.set(web.CSRF_HEADER,account.csrfValue);
-    }
-    if (token) headers.set('authorization','Bearer '+token);
+    const headers = accountHeaders(account, token);
+    headers.set('content-type', 'application/json');
     const response = await POST(new NextRequest('https://pcp.test/api/v1/artifacts/approvals?'+query,
       {headers,method:'POST',body:JSON.stringify(body)}));
     expect(response.headers.get('cache-control')).toBe('private, no-store');
@@ -530,29 +521,27 @@ describe.skipIf(process.platform !== 'linux' || !database.enabled)('Owner-only t
     await raw`INSERT INTO task_projects(task_id,project_id,is_primary) VALUES (${p.task},${project},true)`;
     expect(await before()).toMatchObject({project_id:null,pin_project:{id:project,name:'Legacy drafts'}});
     for (const bad of ['approval_folder=all',p.folder+'&page=2',p.folder+'&'+p.folder])
-      expect((await pinFolder(bad,proposed,browser)).status).toBe(400);
+      await expectStatus(pinFolder(bad,proposed,browser), 400);
     for (const bad of [{project_id:project},{...proposed,confirm:false},{...proposed,task_id:p.task}])
-      expect((await pinFolder(p.folder,bad,browser)).status).toBe(400);
-    expect((await pinFolder(p.folder,proposed,null)).status).toBe(401);
-    expect((await pinFolder(p.folder,proposed,browser,'agent')).status).toBe(401);
-    for (const account of [admin,other]) expect((await pinFolder(p.folder,proposed,account)).status).toBe(404);
+      await expectStatus(pinFolder(p.folder,bad,browser), 400);
+    await expectStatus(pinFolder(p.folder,proposed,null), 401);
+    await expectStatus(pinFolder(p.folder,proposed,browser,'agent'), 401);
+    for (const account of [admin,other]) await expectStatus(pinFolder(p.folder,proposed,account), 404);
     for (const csrfValue of ['',other.csrfValue])
-      expect((await pinFolder(p.folder,proposed,{...browser,csrfValue})).status).toBe(403);
+      await expectStatus(pinFolder(p.folder,proposed,{...browser,csrfValue}), 403);
     for (const component of ['contextartifacts','contextapproval']) {
       await raw`UPDATE users SET component_preferences=jsonb_build_object(${component}::text,false) WHERE id=${owner}`;
-      try { expect((await pinFolder(p.folder,proposed,browser)).status).toBe(403); }
+      try { await expectStatus(pinFolder(p.folder,proposed,browser), 403); }
       finally { await raw`UPDATE users SET component_preferences='{}' WHERE id=${owner}`; }
     }
     await raw`UPDATE task_projects SET project_id=${replacement} WHERE task_id=${p.task} AND project_id=${project}`;
-    const stale = await pinFolder(p.folder,proposed,browser);
-    expect(stale.status).toBe(409);
-    expect(await stale.json()).toMatchObject({code:'FOLDER_CHANGED'});
+    const stale = await expectJson(pinFolder(p.folder, proposed, browser), 409);
+    expect(stale).toMatchObject({code:'FOLDER_CHANGED'});
     expect(await before()).toMatchObject({project_id:null,pin_project:{id:replacement,name:'Current drafts'}});
 
     const link = () => pinFolder(p.folder,{...proposed,project_id:replacement},browser);
     for (const res of [await link(),await link(),await previewFolder(p.folder,browser)]) {
-      expect(res.status).toBe(200);
-      const data = await res.json();
+      const data = await expectJson(res);
       expect(data).toMatchObject({folder:{id:p.approval,task_id:p.task,project_id:replacement,project_name:'Current drafts'},
         files:[{pin:p.pin}]});
       expect(data.folder).not.toHaveProperty('pin_project');
@@ -567,9 +556,7 @@ describe.skipIf(process.platform !== 'linux' || !database.enabled)('Owner-only t
     const p = await previewFixture(project), otherTask = await previewFixture(null);
     const {task,id,query,approval,pin,content} = p;
     const list = async (query:string) => {
-      const res = await previewFolder(query);
-      const data = await res.json();
-      expect(res.status,data.code).toBe(200);
+      const data = await expectJson(previewFolder(query));
       expect(JSON.stringify(data)).not.toContain('Saved draft');
       return data;
     };
@@ -582,7 +569,7 @@ describe.skipIf(process.platform !== 'linux' || !database.enabled)('Owner-only t
       files:[{name:'revision-1-left.html',label:'2.1',revision:1,option_id:'left',pin,size:Buffer.byteLength(content)}]});
     for (const bad of ['',p.folder+'&page=2',p.folder+'&'+p.folder,'approval_folder=all&project_id=p&task_id=t',
       'approval_folder=all&task_id=..','approval_folder=../','approval_folder=all&page=01'])
-      expect((await previewFolder(bad)).status).toBe(400);
+      await expectStatus(previewFolder(bad), 400);
     const doc = await call({task,id,query});
     expect(doc.headers.get('content-type')).toContain('application/json');
     expect(doc.headers.get('x-content-type-options')).toBe('nosniff');
@@ -605,19 +592,19 @@ describe.skipIf(process.platform !== 'linux' || !database.enabled)('Owner-only t
     const {task,id,query,folder} = p;
     for (const account of [admin,other,null]) {
       await json({task,id,query,account},account ? 404 : 401);
-      expect((await previewFolder(folder,account)).status).toBe(account ? 404 : 401);
+      await expectStatus(previewFolder(folder,account), account ? 404 : 401);
       if (account) expect(await (await previewFolder('approval_folder=all',account)).json()).toMatchObject({total:0,folders:[]});
     }
     await json({task,id,query,token:'agent'},401);
     const blocked = async () => {
       await json({task,id,query},404);
-      expect((await previewFolder(folder)).status).toBe(404);
+      await expectStatus(previewFolder(folder), 404);
     };
     for (const component of ['contextartifacts','contextapproval']) {
       await raw`UPDATE users SET component_preferences=jsonb_build_object(${component}::text,false) WHERE id='member'`;
       try {
         await json({task,id,query},component === 'contextartifacts' ? 403 : 404);
-        expect((await previewFolder(folder)).status).toBe(403);
+        await expectStatus(previewFolder(folder), 403);
       } finally { await raw`UPDATE users SET component_preferences='{}' WHERE id='member'`; }
     }
     await raw`UPDATE projects SET owner_user_id='other' WHERE id=${project}`;
