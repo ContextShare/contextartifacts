@@ -1,4 +1,5 @@
 import { ArtifactPreview } from '@/components/artifact-preview';
+import { ContextHelp } from '@/components/context-help';
 import { visualFor } from '@/lib/artifact-preview';
 import { Eye, FileInput, Save, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
@@ -57,7 +58,7 @@ function ImportDocument({draft, edit, disabled}: {
     <button type="button" className={button} disabled={disabled || reading} onClick={() => input.current?.click()}>
       <FileInput size={15} aria-hidden />{reading ? 'Reading document…' : 'Import document'}
     </button>
-    <span className={'text-xs ' + subtle}>Review the draft before saving. Use UTF-8 .md, .txt, .html or .json up to 64 KiB.</span>
+    <ContextHelp label="document imports" help="Choose a UTF-8 .md, .txt, .html or .json file up to 64 KiB. Review the draft before saving." />
     {problem && <p role="alert" className="text-sm text-red-700 dark:text-red-300">{problem}</p>}
   </div>;
 }
@@ -81,8 +82,8 @@ export function TaskEditor({draft, folder, saving, error, conflict, edit, save, 
     <header className="flex min-w-0 items-start justify-between gap-2">
       <div className="min-w-0">
         <h3 className="break-all font-semibold">{saved ? saved.name : 'New private file'}</h3>
-        <p className={'mt-1 text-xs ' + subtle}>{saved && 'Version ' + saved.version + ' · '}
-          {changed(draft) ? 'Unsaved changes' : saved ? 'Saved' : 'Enter text to save on this task'}</p>
+        {(saved || changed(draft)) && <p className={'mt-1 text-xs ' + subtle}>{saved && 'Version ' + saved.version + ' · '}
+          {changed(draft) ? 'Unsaved changes' : 'Saved'}</p>}
       </div>
       <button className={button} type="button" aria-label="Close editor" disabled={saving} onClick={close}>
         <X size={16} aria-hidden />
@@ -92,11 +93,11 @@ export function TaskEditor({draft, folder, saving, error, conflict, edit, save, 
       <label htmlFor="asset-name" className="block text-sm font-medium">Filename</label>
       <input id="asset-name" className={control+' w-full sm:max-w-lg'} placeholder="handoff.md" value={draft.name}
         maxLength={assetLimits.name} autoComplete="off" spellCheck={false} readOnly={saving}
-        aria-describedby="asset-name-help" aria-invalid={!!draft.name && !validName}
+        aria-describedby={draft.name && !validName ? 'asset-name-help' : undefined} aria-invalid={!!draft.name && !validName}
         onChange={event => edit({...draft,name:event.target.value})} />
-      <p id="asset-name-help" className={'text-xs ' + (draft.name && !validName ? 'text-red-600 dark:text-red-300' : subtle)}>
-        Use a short name ending in .txt, .md, .html or .json. Start with a letter or number. No paths.
-      </p>
+      {draft.name && !validName && <p id="asset-name-help" className="text-xs text-red-600 dark:text-red-300">
+        Start with a letter or number and end in .txt, .md, .html or .json. Leave out paths.
+      </p>}
     </div>}
     <ImportDocument draft={draft} edit={edit} disabled={saving || conflict ||
       (saved ? changed(draft) : !!draft.content)} />
@@ -132,7 +133,6 @@ export function TaskEditor({draft, folder, saving, error, conflict, edit, save, 
         <Save size={15} aria-hidden />{saving ? 'Saving…' : 'Save file'}
       </button>
       <button type="button" className={button} disabled={saving} onClick={close}>Cancel</button>
-      <p className={'text-xs ' + subtle}>Only you can read this file. Changes stay in this tab until you save.</p>
       {children && <div className="ml-auto flex items-center gap-2">
         {changed(draft) && <p className={'text-xs ' + subtle}>Save or discard your changes before applying another version.</p>}
         {children}

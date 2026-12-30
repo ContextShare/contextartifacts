@@ -91,7 +91,7 @@ export function Files({ data, filter, change, open, current }: Browse & {open: (
             const Icon = file.mime.startsWith('image/') ? FileImage : file.mime.startsWith('audio/') ? FileAudio :
               file.mime.startsWith('video/') ? FileVideo : File;
             return <tr key={file.id} className={current === file.id ? selected : hover}>
-              <td className="px-4">
+              <th scope="row" className="px-4 font-normal">
                 <button type="button" className="flex w-full items-center gap-2.5 py-3 text-left"
                   onClick={() => open(file)} aria-pressed={current === file.id} title={file.name}>
                   <Icon size={18} aria-hidden className="shrink-0 text-sky-700 dark:text-sky-300" />
@@ -100,7 +100,7 @@ export function Files({ data, filter, change, open, current }: Browse & {open: (
                     <span className={'block truncate text-xs ' + subtle}>{file.session_title}</span>
                   </span>
                 </button>
-              </td>
+              </th>
               <td className="pr-3 text-right text-xs tabular-nums">{bytes(file.size)}</td>
               <td className={'hidden pr-4 text-right text-xs sm:table-cell ' + subtle}>
                 <time dateTime={file.created_at}>{new Date(file.created_at).toLocaleDateString()}</time>

@@ -2,6 +2,7 @@ import { ArrowLeft, Code2, Eye, LockKeyhole, RefreshCw } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { HistoryConflictError } from '@cdk/history';
 import { ArtifactPreview } from '@/components/artifact-preview';
+import { ContextHelp } from '@/components/context-help';
 import { usePinnedArtifact } from '@/components/pinned-artifact';
 import { approvalFolderLink, approvalUpload, previewLink, previewSource, visualFor, type PreviewDocument, type PreviewSource } from '@/lib/artifact-preview';
 import { uiAuthHeaders } from '@/lib/client-auth';
@@ -324,9 +325,9 @@ function FileBrowser({active, onDirty}: FileProps) {
 
   return <section aria-label="Private task files" className="min-w-0 space-y-4">
     <header className="flex flex-wrap items-start justify-between gap-2">
-      <div className="space-y-1">
+      <div className="flex items-center gap-1">
         <h2 className="flex items-center gap-2 text-lg font-semibold"><LockKeyhole size={17} aria-hidden />Private task files</h2>
-        <p className={'max-w-2xl text-sm ' + subtle}>Keep project files in Git. Save a private copy of development notes and task-specific text here.</p>
+        <ContextHelp label="private task files" help="Only you can read these copies. Drafts stay in this tab until you save. Saving creates a version and leaves the project file unchanged." />
       </div>
       {!draft && <button type="button" className={button} disabled={!current || saving}
         onClick={() => navigate({...location})}><RefreshCw size={15} aria-hidden />Refresh task files</button>}
