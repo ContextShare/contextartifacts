@@ -1,16 +1,12 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { resolve } from 'node:path';
-import postgres from 'postgres';
+import { isolatedPostgres, type TestSql } from './isolated-postgres';
 import type { ArtifactListing } from '../src/lib/artifacts';
 
-const base = process.env.PCP_TEST_DATABASE_URL;
-const url = base ? new URL(base) : undefined;
-const enabled = !!url && /test/i.test(url.pathname) && (
-  ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) || /^pcp-dbtest-(?:\d+|local)-\d+-db$/.test(url.hostname)
-);
+const database = isolatedPostgres('artifacts');
 const hash = (s: string) => createHash('sha256').update(s).digest('hex');
 type Browser = {sessionValue: string};
 const totals = {sessions: 3, references: 4, objects: 3, bytes: 33, folder_total: 3};
@@ -18,35 +14,23 @@ const noStorage = {configured: false, container: null, host: null, mounted: null
 const noMount = {configured: false, mounted: null};
 const day = (n: number) => new Date(Date.UTC(2026, 0, n));
 
-describe.skipIf(!enabled)('Artifacts file and folder catalogue (isolated PostgreSQL)', () => {
-  const database = 'pcp_test_artifacts_' + randomUUID().replaceAll('-', '');
+describe.skipIf(!database.enabled)('Artifacts file and folder catalogue (isolated PostgreSQL)', () => {
   const token = randomBytes(32).toString('hex');
   const group = 'fixture "files"';
-  let raw: ReturnType<typeof postgres>;
+  let raw: TestSql;
   let route: typeof import('../src/app/api/v1/artifacts/route');
   let web: typeof import('../src/lib/web-session');
   let member: Browser, admin: Browser, empty: Browser, paged: Browser;
-  let created = false;
 
   beforeAll(async () => {
-    if (!enabled || !url) throw new Error('Artifacts verification requires a disposable database');
-    const root = postgres(url.toString(), {max: 1});
-    try {
-      await root.unsafe(`CREATE DATABASE "${database}"`);
-      created = true;
-    } finally { await root.end(); }
-    url.pathname = '/' + database;
-    vi.stubEnv('DATABASE_URL', url.toString());
-    vi.stubEnv('PCP_INSTANCE_SECRET', randomBytes(32).toString('hex'));
-    vi.stubEnv('PCP_APP_URL', 'https://pcp.test');
-    vi.stubEnv('PCP_ARTIFACTS_ENABLED', 'true');
-    vi.stubEnv('PCP_OIDC_REQUIRED_GROUP', group);
-    vi.stubEnv('PCP_BREAK_GLASS_ADMIN_LOGIN', '0');
-    vi.stubEnv('PCP_BLOB_DIR', '');
-    vi.stubEnv('PCP_BLOB_HOST_DIR', '');
+    await database.create({
+      PCP_INSTANCE_SECRET: randomBytes(32).toString('hex'), PCP_APP_URL: 'https://pcp.test',
+      PCP_ARTIFACTS_ENABLED: 'true', PCP_OIDC_REQUIRED_GROUP: group,
+      PCP_BREAK_GLASS_ADMIN_LOGIN: '0', PCP_BLOB_DIR: '', PCP_BLOB_HOST_DIR: '',
+    });
     const env = {...process.env, PCP_ADMIN_TOKEN: token};
     execFileSync(process.execPath, ['scripts/deploy-init.js'], {env, stdio: 'pipe', timeout: 20000});
-    raw = postgres(url.toString(), {onnotice() {}});
+    raw = database.connect();
     await raw`INSERT INTO users(id,oidc_issuer,oidc_sub,display_name,is_admin,groups_json)
       SELECT name,'https://id.test',name,name,name='admin',
         CASE WHEN name='admin' THEN '[]'::jsonb ELSE jsonb_build_array(${group}::text) END
@@ -88,14 +72,7 @@ describe.skipIf(!enabled)('Artifacts file and folder catalogue (isolated Postgre
     route = await import('../src/app/api/v1/artifacts/route');
   }, 30000);
 
-  afterAll(async () => {
-    vi.unstubAllEnvs();
-    await raw?.end();
-    if (!created || !base) return;
-    const root = postgres(base, {max: 1});
-    try { await root.unsafe(`DROP DATABASE "${database}" WITH (FORCE)`); }
-    finally { await root.end(); }
-  });
+  afterAll(database.close);
 
   async function read(query = '', auth: Browser | string | null = member, status = 200) {
     const headers: Record<string, string> = {};

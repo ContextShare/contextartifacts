@@ -5,28 +5,22 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import postgres from 'postgres';
+import { isolatedPostgres, type TestSql } from './isolated-postgres';
 import { assetLimits, type AssetDocument, type AssetFolder, type AssetHistory, type AssetTaskListing } from '../src/lib/task-assets/contract';
 import * as mount from '../src/lib/task-assets/mount';
 import * as input from '../src/lib/task-assets/input';
 import { digest } from '../src/lib/task-assets/storage';
 
-const base = process.env.PCP_TEST_DATABASE_URL;
-const url = base ? new URL(base) : undefined;
-const enabled = process.platform === 'linux' && !!url && /test/i.test(url.pathname) && (
-  ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) || /^pcp-dbtest-(?:\d+|local)-\d+-db$/.test(url.hostname)
-);
+const database = isolatedPostgres('assets');
 type Browser = {sessionValue:string; csrfValue:string};
 type Options = {task?:string; id?:string; media?:string; query?:string; body?:unknown; account?:Browser|null; token?:string};
 const group = 'fixture "private"';
 const mediaBody = Buffer.from('synthetic task media');
 const sha = digest(mediaBody);
 
-describe.skipIf(!enabled)('Owner-only task files (disposable PostgreSQL and temporary mount fixture)', () => {
-  const database = 'pcp_test_assets_' + randomUUID().replaceAll('-','');
+describe.skipIf(process.platform !== 'linux' || !database.enabled)('Owner-only task files (disposable PostgreSQL and temporary mount fixture)', () => {
   const host = '/host/private-task-files';
-  let created = false;
-  let raw: ReturnType<typeof postgres>;
+  let raw: TestSql;
   let scratch: string, root: string;
   let web: typeof import('../src/lib/web-session');
   let list: typeof import('../src/app/api/v1/artifacts/tasks/route');
@@ -36,31 +30,24 @@ describe.skipIf(!enabled)('Owner-only task files (disposable PostgreSQL and temp
   let user: Browser, admin: Browser, other: Browser;
 
   beforeAll(async () => {
-    if (!enabled || !url) throw new Error('Task asset tests require a disposable database');
-    const server = postgres(url.toString(),{max:1});
-    try { await server.unsafe(`CREATE DATABASE "${database}"`); created = true; }
-    finally { await server.end(); }
-    url.pathname = '/' + database;
+    await database.create({
+      PCP_INSTANCE_SECRET: randomBytes(32).toString('hex'), PCP_APP_URL: 'https://pcp.test',
+      PCP_ARTIFACTS_ENABLED: 'true', PCP_APPROVAL_ENABLED: 'true',
+      PCP_OIDC_REQUIRED_GROUP: group, PCP_BREAK_GLASS_ADMIN_LOGIN: '0',
+    });
     scratch = await mkdtemp(join(tmpdir(),'pcp-db-task-files-'));
     root = join(scratch,'assets');
     const blobs = join(scratch,'media');
     await mkdir(root);
     await mkdir(join(blobs,sha.slice(0,2)),{recursive:true});
     await writeFile(join(blobs,sha.slice(0,2),sha),mediaBody);
-    vi.stubEnv('DATABASE_URL',url.toString());
-    vi.stubEnv('PCP_INSTANCE_SECRET',randomBytes(32).toString('hex'));
-    vi.stubEnv('PCP_APP_URL','https://pcp.test');
-    vi.stubEnv('PCP_ARTIFACTS_ENABLED','true');
-    vi.stubEnv('PCP_APPROVAL_ENABLED','true');
-    vi.stubEnv('PCP_OIDC_REQUIRED_GROUP',group);
-    vi.stubEnv('PCP_BREAK_GLASS_ADMIN_LOGIN','0');
     vi.stubEnv('PCP_TASK_ASSET_DIR',root);
     vi.stubEnv('PCP_TASK_ASSET_HOST_DIR',host);
     vi.stubEnv('PCP_BLOB_DIR',blobs);
     vi.spyOn(mount,'isAssetMount').mockImplementation(async path => path === root);
     const env = {...process.env,PCP_ADMIN_TOKEN:randomBytes(32).toString('hex')};
     execFileSync(process.execPath,['scripts/deploy-init.js'],{env,stdio:'pipe',timeout:20000});
-    raw = postgres(url.toString(),{onnotice() {}});
+    raw = database.connect();
     await raw`INSERT INTO users(id,oidc_issuer,oidc_sub,display_name,is_admin,groups_json)
       SELECT name,'https://id.test',name,name,name='admin',jsonb_build_array(${group}::text)
       FROM (VALUES ('member'),('other'),('admin')) AS users(name)`;
@@ -94,13 +81,10 @@ describe.skipIf(!enabled)('Owner-only task files (disposable PostgreSQL and temp
 
   afterAll(async () => {
     vi.restoreAllMocks();
-    vi.unstubAllEnvs();
-    await raw?.end();
-    if (scratch?.startsWith(join(tmpdir(),'pcp-db-task-files-'))) await rm(scratch,{recursive:true,force:true});
-    if (!created || !base) return;
-    const server = postgres(base,{max:1});
-    try { await server.unsafe(`DROP DATABASE "${database}" WITH (FORCE)`); }
-    finally { await server.end(); }
+    try { await database.close(); }
+    finally {
+      if (scratch?.startsWith(join(tmpdir(),'pcp-db-task-files-'))) await rm(scratch,{recursive:true,force:true});
+    }
   });
 
   async function call({task: task_id, id, media: attachment_id, body, query = '', account = user, token}: Options) {
