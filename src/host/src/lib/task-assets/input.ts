@@ -59,20 +59,20 @@ export function filters(query: URLSearchParams, ...allowed: string[]) {
 
 // Even fully escaped JSON fits in this buffer. Never buffer an arbitrary stream.
 const maxBody = 6 * assetLimits.bytes + 1024;
-async function readBody(request: Request) {
+async function readBody(request: Request, limit = maxBody) {
   const type = request.headers.get('content-type');
   if (!type || !/^application\/json(?:\s*;\s*charset=utf-8)?$/i.test(type) ||
       request.headers.has('content-encoding') || !request.body) invalid();
   const length = request.headers.get('content-length');
-  if (length && (!/^\d+$/.test(length) || Number(length) > maxBody)) tooLarge();
+  if (length && (!/^\d+$/.test(length) || Number(length) > limit)) tooLarge();
   const reader = request.body.getReader();
-  const buf = new Uint8Array(maxBody);
+  const buf = new Uint8Array(limit);
   let used = 0;
   try {
     while (true) {
       const part = await reader.read();
       if (part.done) break;
-      if (used + part.value.byteLength > maxBody) {
+      if (used + part.value.byteLength > limit) {
         void reader.cancel().catch(() => {});
         tooLarge();
       }
@@ -85,6 +85,19 @@ async function readBody(request: Request) {
     invalid();
   } finally {
     reader.releaseLock();
+  }
+}
+
+export async function confirmedProject(request: Request): Promise<string> {
+  try {
+    const input = await readBody(request,2048);
+    if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).length !== 2 ||
+        input.confirm !== true || typeof input.project_id !== 'string') invalid();
+    validateId(input.project_id);
+    return input.project_id;
+  } catch (cause) {
+    if (!(cause instanceof AssetError)) throw cause;
+    throw new AssetError(cause.status,'INVALID_FOLDER','Confirm the project shown for this approval folder.');
   }
 }
 

@@ -1,4 +1,4 @@
-import { approvalFolders, readApprovalPreview, visibleDemo } from '@features/approval/server';
+import { approvalFolders, pinApprovalFolder, readApprovalPreview, visibleDemo } from '@features/approval/server';
 import { approvalFolderQuery, approvalUpload } from '@/lib/artifact-preview';
 import { oidcMember } from '@/lib/oidc-access';
 import { sql } from 'drizzle-orm';
@@ -9,7 +9,7 @@ import type { LifecycleTx } from '../session-writer-lock';
 import { authenticateUi, type UiActor } from '../ui-auth';
 import { CSRF_HEADER, SESSION_COOKIE, sha256Hex } from '../web-session';
 import { validAssetName } from './contract';
-import { AssetError, change, filters, validateId } from './input';
+import { AssetError, change, confirmedProject, filters, validateId } from './input';
 import { readAsset, readAttachment, taskStorage } from './storage';
 import { attachment, findFile, folder, history, listing, lockTask, readDocument, save } from './store';
 
@@ -65,13 +65,24 @@ export async function taskAssets(request: NextRequest, target: Target = {}) {
     if (actor.kind !== 'user' || !componentAvailable('contextartifacts')) denied();
     if (target.approvals) {
       const query = approvalFolderQuery(request.nextUrl.searchParams);
-      if (!query || request.method !== 'GET') throw new AssetError(400,'INVALID_ASSET','Check the approval folder link.');
+      const pin = request.method === 'POST';
+      if (!query || (pin ? !query.approval : request.method !== 'GET'))
+        throw new AssetError(400,'INVALID_ASSET','Check the approval folder link.');
+      const project = pin ? await confirmedProject(request) : undefined;
       return await db.transaction(async tx => {
-        await authorize(tx,request,actor,false);
+        await authorize(tx,request,actor,pin);
         if (!await componentEnabled('contextapproval',actor.userId,tx)) denied();
-        const data = await approvalFolders(tx,actor,query);
+        // Let the approval writer lock and verify the original question before
+        // reading it here. Only a still-visible folder can report a conflict.
+        const data = project && query.approval
+          ? await pinApprovalFolder(tx,actor,query.approval,project)
+          : await approvalFolders(tx,actor,query);
+        if (pin && !data && await approvalFolders(tx,actor,query))
+          throw new AssetError(409,'FOLDER_CHANGED','Refresh the folder and review its current project.');
         if (!data) throw new AssetError(404,'NOT_FOUND','The approval folder is unavailable.');
-        await authorize(tx,request,actor,false);
+        if (pin && (!('folder' in data) || data.folder.id !== query.approval || data.folder.project_id !== project))
+          throw new AssetError(409,'FOLDER_CHANGED','Refresh the folder and review its current project.');
+        await authorize(tx,request,actor,pin);
         return json(data);
       });
     }
