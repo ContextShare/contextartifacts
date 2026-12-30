@@ -490,7 +490,21 @@ describe.skipIf(!enabled)('Owner-only task files (disposable PostgreSQL and temp
     return res;
   }
 
-  async function previewFixture(project:string | null) {
+  async function pinFolder(query:string, body:unknown, account:Browser | null, token?:string) {
+    const {POST} = await import('../src/app/api/v1/artifacts/approvals/route');
+    const headers = new Headers({'content-type':'application/json'});
+    if (account) {
+      headers.set('cookie',web.SESSION_COOKIE+'='+account.sessionValue);
+      if (account.csrfValue) headers.set(web.CSRF_HEADER,account.csrfValue);
+    }
+    if (token) headers.set('authorization','Bearer '+token);
+    const response = await POST(new NextRequest('https://pcp.test/api/v1/artifacts/approvals?'+query,
+      {headers,method:'POST',body:JSON.stringify(body)}));
+    expect(response.headers.get('cache-control')).toBe('private, no-store');
+    return response;
+  }
+
+  async function previewFixture(project:string | null, owner='member') {
     const task = randomUUID(), session = randomUUID(), approval = randomUUID(), native = randomUUID();
     const content = '\ufeff<main>Saved draft · 雪</main>\n';
     const sha256 = digest(content);
@@ -502,19 +516,67 @@ describe.skipIf(!enabled)('Owner-only task files (disposable PostgreSQL and temp
     const question = {title:'Preview options',options:[{id:'left',demo:pin}]};
     const history = [{action:'create',revision:1,revision_label:'2.1',question},{action:'cancel',revision:1}];
     if (project) await raw`INSERT INTO projects(id,canonical_key,display_name,owner_user_id)
-      VALUES (${project},${project},'Project drafts','member')`;
-    await raw`INSERT INTO tasks(id,title,owner_user_id) VALUES (${task},'Private draft task','member')`;
+      VALUES (${project},${project},'Project drafts',${owner})`;
+    await raw`INSERT INTO tasks(id,title,owner_user_id) VALUES (${task},'Private draft task',${owner})`;
     await raw`INSERT INTO sessions(id,title,task_id,project_id,owner_user_id,class,agent_name,device_id,external_key)
-      VALUES (${session},'Private draft',${task},${project},'member','trusted','codex','laptop',${'laptop:codex:'+native})`;
+      VALUES (${session},'Private draft',${task},${project},${owner},'trusted','codex','laptop',${'laptop:codex:'+native})`;
     await raw`INSERT INTO approval_questions(id,owner_id,session_id,task_id,project_id,instance_id,device_id,agent,
       native_id,run_id,grant_created_at,state,can_clarify,request_hash,question,history,expires_at)
-      VALUES (${approval},'member',${session},${task},${project},'fixture','laptop','codex',${native},${randomUUID()},
+      VALUES (${approval},${owner},${session},${task},${project},'fixture','laptop','codex',${native},${randomUUID()},
         now(),'cancelled',false,'fixture',${raw.json(question)},${raw.json(history)},now())`;
     await raw`INSERT INTO approval_html_previews(approval_id,revision,option_id,asset_id,sha256,html)
       VALUES (${approval},1,'left',${id},${sha256},${content})`;
     const query = '?version=1&sha256='+sha256+'&approval_id='+approval;
     return {task,id,content,query,approval,session,pin,folder:'approval_folder='+approval};
   }
+
+  it('requires owner confirmation of the exact current project before linking a task-only approval folder', async () => {
+    // The shared admin is a non-owner in the adjacent folder visibility tests.
+    const owner = randomUUID();
+    await raw`INSERT INTO users(id,oidc_issuer,oidc_sub,display_name,is_admin,groups_json)
+      VALUES (${owner},'https://id.test',${owner},'Folder owner',true,jsonb_build_array(${group}::text))`;
+    const browser = await web.createWebSession(owner);
+    const p = await previewFixture(null,owner);
+    const project = randomUUID(), replacement = randomUUID();
+    const proposed = {project_id:project,confirm:true};
+    const before = async () => (await (await previewFolder(p.folder,browser)).json()).folder;
+    expect(await before()).not.toHaveProperty('pin_project');
+    await raw`INSERT INTO projects(id,canonical_key,display_name,owner_user_id) VALUES
+      (${project},${project},'Legacy drafts',NULL),(${replacement},${replacement},'Current drafts',NULL)`;
+    await raw`INSERT INTO task_projects(task_id,project_id,is_primary) VALUES (${p.task},${project},true)`;
+    expect(await before()).toMatchObject({project_id:null,pin_project:{id:project,name:'Legacy drafts'}});
+    for (const bad of ['approval_folder=all',p.folder+'&page=2',p.folder+'&'+p.folder])
+      expect((await pinFolder(bad,proposed,browser)).status).toBe(400);
+    for (const bad of [{project_id:project},{...proposed,confirm:false},{...proposed,task_id:p.task}])
+      expect((await pinFolder(p.folder,bad,browser)).status).toBe(400);
+    expect((await pinFolder(p.folder,proposed,null)).status).toBe(401);
+    expect((await pinFolder(p.folder,proposed,browser,'agent')).status).toBe(401);
+    for (const account of [admin,other]) expect((await pinFolder(p.folder,proposed,account)).status).toBe(404);
+    for (const csrfValue of ['',other.csrfValue])
+      expect((await pinFolder(p.folder,proposed,{...browser,csrfValue})).status).toBe(403);
+    for (const component of ['contextartifacts','contextapproval']) {
+      await raw`UPDATE users SET component_preferences=jsonb_build_object(${component}::text,false) WHERE id=${owner}`;
+      try { expect((await pinFolder(p.folder,proposed,browser)).status).toBe(403); }
+      finally { await raw`UPDATE users SET component_preferences='{}' WHERE id=${owner}`; }
+    }
+    await raw`UPDATE task_projects SET project_id=${replacement} WHERE task_id=${p.task} AND project_id=${project}`;
+    const stale = await pinFolder(p.folder,proposed,browser);
+    expect(stale.status).toBe(409);
+    expect(await stale.json()).toMatchObject({code:'FOLDER_CHANGED'});
+    expect(await before()).toMatchObject({project_id:null,pin_project:{id:replacement,name:'Current drafts'}});
+
+    const link = () => pinFolder(p.folder,{...proposed,project_id:replacement},browser);
+    for (const res of [await link(),await link(),await previewFolder(p.folder,browser)]) {
+      expect(res.status).toBe(200);
+      const data = await res.json();
+      expect(data).toMatchObject({folder:{id:p.approval,task_id:p.task,project_id:replacement,project_name:'Current drafts'},
+        files:[{pin:p.pin}]});
+      expect(data.folder).not.toHaveProperty('pin_project');
+      expect(JSON.stringify(data)).not.toContain(p.content);
+    }
+    expect(await json({task:p.task,id:p.id,query:p.query,account:browser})).toMatchObject({content:p.content});
+    expect(await raw`SELECT project_id FROM sessions WHERE id=${p.session}`).toMatchObject([{project_id:null}]);
+  });
 
   it('lists private project and task approval folders and serves pinned JSON only, including closed revisions', async () => {
     const project = randomUUID();

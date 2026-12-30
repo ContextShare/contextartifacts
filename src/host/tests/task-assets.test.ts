@@ -3,7 +3,7 @@ import { lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { assetLimits, validAssetName, validAssetText } from '../src/lib/task-assets/contract';
-import { change, filters, validateId } from '../src/lib/task-assets/input';
+import { change, confirmedProject, filters, validateId } from '../src/lib/task-assets/input';
 import * as mount from '../src/lib/task-assets/mount';
 import { digest, readAsset, readAttachment, storeAsset, taskStorage } from '../src/lib/task-assets/storage';
 
@@ -41,6 +41,18 @@ describe('Private task input accepts only bounded, explicitly entered UTF-8 text
       'sha256='+sha256,'version=1&approval_id='+approval,'version=1&sha256=bad',q+'oops']) {
       expect(() => parse(bad)).toThrow();
     }
+  });
+
+  it('accepts only an explicit project confirmation in bounded JSON', async () => {
+    const valid = {project_id:'project:checkout.v1',confirm:true};
+    await expect(confirmedProject(body(valid))).resolves.toBe(valid.project_id);
+    for (const input of [null, [], valid.project_id, {project_id:valid.project_id}, {...valid,confirm:false},
+      {...valid,confirm:'true'}, {...valid,task_id:'other'}, {...valid,owner_id:'owner'},
+      ...[null, 1, {}, '', '../project', 'a'.repeat(257)].map(project_id => ({...valid,project_id}))]) {
+      await expect(confirmedProject(body(input))).rejects.toMatchObject({status:400,code:'INVALID_FOLDER'});
+    }
+    await expect(confirmedProject(body(valid,'POST','text/plain'))).rejects.toMatchObject({status:400});
+    await expect(confirmedProject(body({...valid,project_id:'a'.repeat(2048)}))).rejects.toMatchObject({status:413});
   });
 
   it('preserves exact text and measures bytes across code points', async () => {
