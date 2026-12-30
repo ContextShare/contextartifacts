@@ -8,13 +8,13 @@ The full application imports the reviewed [host sources](src/host) and their
 tests from the versioned package. The core build verifies every destination
 and checksum before compiling. Host modules run inside the authenticated
 application with its existing database, authorization and audit boundaries.
-The plain build excludes these modules. Artifacts 0.3.6 requires core
-0.4.69 or newer in the 0.4 series for this integration.
+The plain build excludes these modules. Artifacts 0.3.7 requires core
+0.4.75 or newer in the 0.4 series for this integration.
 
 The original implementation and history through
 [core 0.4.51](https://github.com/ContextShare/contextshare/tree/2b4b28f)
 remain available for comparison. Make feature changes in this repository.
-Run `npm test` for the library. The core integration suite runs the host
+Jenkins checks the library on push. The core integration suite runs the host
 tests from the packaged sources against a disposable database.
 
 ## Attachment columns
@@ -22,6 +22,7 @@ tests from the packaged sources against a disposable database.
 On a wide screen, drag a divider above the files or focus it and press
 the left or right arrow to resize a column. Your browser remembers each
 width. Double-click a divider or press Home to restore its original width.
+Screen readers announce the active sort column and direction.
 
 ## Interactive previews
 
@@ -81,7 +82,7 @@ The history view uses the pinned ContextShare CDK in `lib/ui/history.tsx`.
 
 ## Library entry point
 
-Version 0.3.6 normalizes a single inbound voice recording to a minimal PCM
+Version 0.3.7 normalizes a single inbound voice recording to a minimal PCM
 WAV. It is a dependency-free Node.js 22 ESM library. It runs entirely in
 memory, without storage, playback, account access or network calls.
 
@@ -120,7 +121,7 @@ input or resamples audio.
 
 ## Offline checks
 
-Run `node --test` in this directory with Node.js 22. Tests use synthetic
+Jenkins runs the Node.js 22 checks on push. Tests use synthetic
 audio in memory and need no installation, files from users or network.
 
 This implementation follows the pinned [voice format](https://github.com/ContextShare/contextshare/blob/9b1037404875e1553bf2bfd9dd07302c06ead25f/src/lib/audio-media.ts)
@@ -142,5 +143,5 @@ revision again before deployment. Package publication alone never deploys.
 
 Initialize the pinned [ContextShare CDK](https://github.com/ContextShare/contextsharecdk)
 with `git submodule update --init --checkout -- lib` before packaging.
-The core app uses the CDK controls for this component’s UI. This repository
-uses its offline verification script in `ci/verify.sh`. The host supplies React and the shared UI controls at build time. Standalone tests still work without the submodule.
+Jenkins runs `ci/verify.sh` on push. The host supplies React and the shared
+controls at build time. Standalone library checks need no submodule.

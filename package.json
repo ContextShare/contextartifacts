@@ -1,6 +1,6 @@
 {
   "name": "@contextshare/contextartifacts",
-  "version": "0.3.6",
+  "version": "0.3.7",
   "description": "Artifacts owns the attachment explorer, private task files, previews, storage diagnostics and voice normalization.",
   "private": true,
   "type": "module",

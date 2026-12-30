@@ -1,6 +1,6 @@
 {
   "id": "contextartifacts",
-  "version": "0.3.6",
+  "version": "0.3.7",
   "contract": "artifact.voice.pcm.v1",
   "core": ">=0.4.34 <0.5.0",
   "scopes": [],
@@ -11,6 +11,6 @@
   "disabled": "Keep the existing media normalization path in core.",
   "integration": {
     "contract": "contextshare.host.v1",
-    "core": ">=0.4.69 <0.5.0"
+    "core": ">=0.4.75 <0.5.0"
   }
 }
