@@ -80,9 +80,12 @@ export function Files({ data, filter, change, open, current }: Browse & {open: (
         headClassName={'border-y bg-slate-50 text-xs dark:bg-slate-800 ' + divider + ' ' + subtle}
         bodyClassName="divide-y divide-slate-100 dark:divide-slate-800"
         columns={[
-          { key: 'name', header: 'Name', min: 136, className: 'px-4 py-2 font-medium' },
-          { key: 'size', header: 'Size', min: 78, className: 'w-[5.75rem] py-2 pr-3 text-right font-medium lg:pr-4' },
-          { key: 'added', header: 'Added', min: 98, className: 'hidden w-28 py-2 pr-4 text-right font-medium sm:table-cell' },
+          { key: 'name', header: 'Name', min: 136, sort: filter.order === 'name' ? 'ascending' : undefined,
+            className: 'px-4 py-2 font-medium' },
+          { key: 'size', header: 'Size', min: 78, sort: filter.order === 'size' ? 'descending' : undefined,
+            className: 'w-[5.75rem] py-2 pr-3 text-right font-medium lg:pr-4' },
+          { key: 'added', header: 'Added', min: 98, sort: filter.order === 'recent' ? 'descending' : undefined,
+            className: 'hidden w-28 py-2 pr-4 text-right font-medium sm:table-cell' },
         ]}>
           {data.files.map(file => {
             const Icon = file.mime.startsWith('image/') ? FileImage : file.mime.startsWith('audio/') ? FileAudio :
