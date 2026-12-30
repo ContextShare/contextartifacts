@@ -8,7 +8,7 @@ The full application imports the reviewed [host sources](src/host) and their
 tests from the versioned package. The core build verifies every destination
 and checksum before compiling. Host modules run inside the authenticated
 application with its existing database, authorization and audit boundaries.
-The plain build excludes these modules. Artifacts 0.3.12 requires core
+The plain build excludes these modules. Artifacts 0.3.13 requires core
 0.4.84 or newer in the 0.4 series for this integration.
 
 The original implementation and history through
