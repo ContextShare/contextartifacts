@@ -8,8 +8,8 @@ The full application imports the reviewed [host sources](src/host) and their
 tests from the versioned package. The core build verifies every destination
 and checksum before compiling. Host modules run inside the authenticated
 application with its existing database, authorization and audit boundaries.
-The plain build excludes these modules. Core 0.4.66 or newer in the 0.4
-series supports this integration.
+The plain build excludes these modules. Artifacts 0.3.4 requires core
+0.4.68 or newer in the 0.4 series for this integration.
 
 The original implementation and history through
 [core 0.4.51](https://github.com/ContextShare/contextshare/tree/2b4b28f)
@@ -33,9 +33,25 @@ owner, session, project and exact file version. See the
 Open **Approval previews** in Artifacts, a project or a task folder to
 browse private HTML pages attached by the waiting plugin. **Approval folder**
 on a question opens `/artifacts?approval_folder=<UUID>`. Each folder uses
-the approval ID under the session’s recorded project or, without a project,
-its task. Select a saved revision and option to inspect the isolated page.
+the approval ID under its linked project or, without a project, its task.
+Select a saved revision and option to inspect the isolated page.
 **Open approval** returns to the original question.
+
+Some older approval folders appear under a task even though the task now
+has a primary project. If you own the approval and the server can verify
+an eligible project, open the folder and choose **Link to project**.
+Check the project name and ID. Choose **Cancel** or press Escape to leave
+the folder unchanged. After **Confirm link**, the breadcrumb and **Open
+project** lead to the linked project. Previews remain private. The task,
+session and original files stay in place.
+
+When the project changes during review, choose **Refresh** and check the
+new destination before confirming. The folder API accepts a signed-in
+owner’s CSRF-protected POST at
+`/api/v1/artifacts/approvals?approval_folder=<UUID>` with
+`{"project_id":"<reviewed project ID>","confirm":true}`. The server
+rechecks the exact destination and returns the updated folder metadata.
+Core migration 071 records the link separately from the original approval.
 
 Core migration 070 keeps these immutable pages separate from writable task
 files. The folder API returns metadata only. Each page read requires the
@@ -59,7 +75,7 @@ The history view uses the pinned ContextShare CDK in `lib/ui/history.tsx`.
 
 ## Library entry point
 
-Version 0.3.3 normalizes a single inbound voice recording to a minimal PCM
+Version 0.3.4 normalizes a single inbound voice recording to a minimal PCM
 WAV. It is a dependency-free Node.js 22 ESM library. It runs entirely in
 memory, without storage, playback, account access or network calls.
 
