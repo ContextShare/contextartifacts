@@ -8,8 +8,8 @@ The full application imports the reviewed [host sources](src/host) and their
 tests from the versioned package. The core build verifies every destination
 and checksum before compiling. Host modules run inside the authenticated
 application with its existing database, authorization and audit boundaries.
-The plain build excludes these modules. Artifacts 0.3.11 requires core
-0.4.80 or newer in the 0.4 series for this integration.
+The plain build excludes these modules. Artifacts 0.3.12 requires core
+0.4.84 or newer in the 0.4 series for this integration.
 
 The original implementation and history through
 [core 0.4.51](https://github.com/ContextShare/contextshare/tree/2b4b28f)
@@ -23,6 +23,8 @@ On a wide screen, drag a divider above the files or focus it and press
 the left or right arrow to resize a column. Your browser remembers each
 width. Double-click a divider or press Home to restore its original width.
 Screen readers announce the active sort column and direction.
+Choose **Name**, **Size** or **Added** to sort from the table header.
+The sort menu offers the same choices on a phone.
 
 ## Interactive previews
 
