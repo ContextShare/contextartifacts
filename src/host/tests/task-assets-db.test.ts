@@ -51,6 +51,7 @@ describe.skipIf(!enabled)('Owner-only task files (disposable PostgreSQL and temp
     vi.stubEnv('PCP_INSTANCE_SECRET',randomBytes(32).toString('hex'));
     vi.stubEnv('PCP_APP_URL','https://pcp.test');
     vi.stubEnv('PCP_ARTIFACTS_ENABLED','true');
+    vi.stubEnv('PCP_APPROVAL_ENABLED','true');
     vi.stubEnv('PCP_OIDC_REQUIRED_GROUP',group);
     vi.stubEnv('PCP_BREAK_GLASS_ADMIN_LOGIN','0');
     vi.stubEnv('PCP_TASK_ASSET_DIR',root);
@@ -333,6 +334,28 @@ describe.skipIf(!enabled)('Owner-only task files (disposable PostgreSQL and temp
     expect(await readdir(join(root,digest('member'),digest(task)))).toHaveLength(2);
   });
 
+  it.each([
+    ['md','# Old\n\nA **note**.'],['txt','First\r\nSecond'],['json','{"a":1}'],['html','<main>First page</main>'],
+  ])('applies a saved %s version without changing either pin or accepting a stale review', async (extension,content) => {
+    const task='apply-'+extension;
+    await raw`INSERT INTO tasks(id,title,owner_user_id) VALUES (${task},'History popup','member')`;
+    const first=await create(task,'review.'+extension,content);
+    const {id}=first.file;
+    const next=await json<AssetDocument>({task,id,body:{version:1,content:'Revised.'}});
+    const read=(doc:AssetDocument)=>json({task,id,query:'?version='+doc.file.version+'&sha256='+doc.file.sha256});
+    expect(await read(first)).toEqual(first);
+    const apply={version:next.file.version,restore_version:first.file.version};
+    const saved=await json<AssetDocument>({task,id,body:apply});
+    expect(saved).toMatchObject({file:{id,version:3,sha256:first.file.sha256},content});
+    expect(await read(next)).toEqual(next);
+    expect(await read(first)).toEqual(first);
+    await json({task,id,body:apply},409);
+    await json({task,id,body:{version:3,restore_version:2},account:other},404);
+    expect(await json({task,id,query:'?history=1'})).toMatchObject({
+      current_version:3,items:[{version:3},{version:2},{version:1}],next:null,
+    });
+  });
+
   it('backfills only the last known version of an older file, including after a repeated migration', async () => {
     const task = 'legacy';
     await raw`INSERT INTO tasks(id,title,owner_user_id) VALUES (${task},'Legacy docs','member')`;
@@ -456,6 +479,111 @@ describe.skipIf(!enabled)('Owner-only task files (disposable PostgreSQL and temp
     expect(source.headers.get('content-disposition')).toContain('example.html.txt');
     expect(source.headers.get('content-type')).toBe('application/octet-stream');
     expect(source.headers.get('content-security-policy')).toContain('sandbox');
+  });
+
+  async function previewFolder(query:string, account:Browser | null = user) {
+    const {GET} = await import('../src/app/api/v1/artifacts/approvals/route');
+    const headers = new Headers();
+    if (account) headers.set('cookie',web.SESSION_COOKIE+'='+account.sessionValue);
+    const res = await GET(new NextRequest('https://pcp.test/api/v1/artifacts/approvals?'+query,{headers}));
+    expect(res.headers.get('cache-control')).toBe('private, no-store');
+    return res;
+  }
+
+  async function previewFixture(project:string | null) {
+    const task = randomUUID(), session = randomUUID(), approval = randomUUID(), native = randomUUID();
+    const content = '\ufeff<main>Saved draft · 雪</main>\n';
+    const sha256 = digest(content);
+    const bytes = Buffer.from(digest(JSON.stringify(['pcp.approval.html.v1',approval,1,'left',sha256])),'hex');
+    bytes[6] = (bytes[6]&15) | 128;
+    bytes[8] = (bytes[8]&63) | 128;
+    const id = [0,4,6,8,10].map((i,n)=>bytes.toString('hex',i,[4,6,8,10,16][n])).join('-');
+    const pin = {asset_id:id,version:1,sha256};
+    const question = {title:'Preview options',options:[{id:'left',demo:pin}]};
+    const history = [{action:'create',revision:1,revision_label:'2.1',question},{action:'cancel',revision:1}];
+    if (project) await raw`INSERT INTO projects(id,canonical_key,display_name,owner_user_id)
+      VALUES (${project},${project},'Project drafts','member')`;
+    await raw`INSERT INTO tasks(id,title,owner_user_id) VALUES (${task},'Private draft task','member')`;
+    await raw`INSERT INTO sessions(id,title,task_id,project_id,owner_user_id,class,agent_name,device_id,external_key)
+      VALUES (${session},'Private draft',${task},${project},'member','trusted','codex','laptop',${'laptop:codex:'+native})`;
+    await raw`INSERT INTO approval_questions(id,owner_id,session_id,task_id,project_id,instance_id,device_id,agent,
+      native_id,run_id,grant_created_at,state,can_clarify,request_hash,question,history,expires_at)
+      VALUES (${approval},'member',${session},${task},${project},'fixture','laptop','codex',${native},${randomUUID()},
+        now(),'cancelled',false,'fixture',${raw.json(question)},${raw.json(history)},now())`;
+    await raw`INSERT INTO approval_html_previews(approval_id,revision,option_id,asset_id,sha256,html)
+      VALUES (${approval},1,'left',${id},${sha256},${content})`;
+    const query = '?version=1&sha256='+sha256+'&approval_id='+approval;
+    return {task,id,content,query,approval,session,pin,folder:'approval_folder='+approval};
+  }
+
+  it('lists private project and task approval folders and serves pinned JSON only, including closed revisions', async () => {
+    const project = randomUUID();
+    const p = await previewFixture(project), otherTask = await previewFixture(null);
+    const {task,id,query,approval,pin,content} = p;
+    const list = async (query:string) => {
+      const res = await previewFolder(query);
+      const data = await res.json();
+      expect(res.status,data.code).toBe(200);
+      expect(JSON.stringify(data)).not.toContain('Saved draft');
+      return data;
+    };
+    const expected = {id:approval,project_id:project,project_name:'Project drafts',task_id:task,file_count:1};
+    expect(await list('approval_folder=all&project_id='+project)).toMatchObject({total:1,folders:[expected]});
+    expect(await list('approval_folder=all&task_id='+otherTask.task)).toMatchObject({total:1,
+      folders:[{id:otherTask.approval,project_id:null,task_id:otherTask.task}]});
+    expect(await list('approval_folder=all&task_id='+randomUUID())).toMatchObject({total:0,folders:[]});
+    expect(await list(p.folder)).toMatchObject({folder:expected,
+      files:[{name:'revision-1-left.html',label:'2.1',revision:1,option_id:'left',pin,size:Buffer.byteLength(content)}]});
+    for (const bad of ['',p.folder+'&page=2',p.folder+'&'+p.folder,'approval_folder=all&project_id=p&task_id=t',
+      'approval_folder=all&task_id=..','approval_folder=../','approval_folder=all&page=01'])
+      expect((await previewFolder(bad)).status).toBe(400);
+    const doc = await call({task,id,query});
+    expect(doc.headers.get('content-type')).toContain('application/json');
+    expect(doc.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(await doc.json()).toEqual({file:{id,name:'revision-1-left.html',version:1,sha256:pin.sha256},content});
+    await json({task:otherTask.task,id,query},404);
+    for (const bad of ['', '?download=1','?history=1','?version=1',query.split('&approval_id')[0],
+      query.replace(approval,otherTask.approval),query.replace(pin.sha256,'a'.repeat(64)),query.replace('version=1','version=2')])
+      await json({task,id,query:bad},404);
+    await json({task,id,body:{version:1,content:'replace'}},404);
+    expect((await json<AssetFolder>({task})).files).toHaveLength(0);
+    expect(await json({task,id,query})).toMatchObject({content});
+    await raw`UPDATE approval_questions SET history='[]' WHERE id=${approval}`;
+    await json({task,id,query},404);
+    await raw`DELETE FROM sessions WHERE id=${p.session}`;
+    expect(await raw`SELECT * FROM approval_html_previews WHERE approval_id=${approval}`).toHaveLength(0);
+  });
+
+  it('hides approval pages and folder metadata after opt-out, owner loss or session move, including from admins', async () => {
+    const project = randomUUID(), p = await previewFixture(project);
+    const {task,id,query,folder} = p;
+    for (const account of [admin,other,null]) {
+      await json({task,id,query,account},account ? 404 : 401);
+      expect((await previewFolder(folder,account)).status).toBe(account ? 404 : 401);
+      if (account) expect(await (await previewFolder('approval_folder=all',account)).json()).toMatchObject({total:0,folders:[]});
+    }
+    await json({task,id,query,token:'agent'},401);
+    const blocked = async () => {
+      await json({task,id,query},404);
+      expect((await previewFolder(folder)).status).toBe(404);
+    };
+    for (const component of ['contextartifacts','contextapproval']) {
+      await raw`UPDATE users SET component_preferences=jsonb_build_object(${component}::text,false) WHERE id='member'`;
+      try {
+        await json({task,id,query},component === 'contextartifacts' ? 403 : 404);
+        expect((await previewFolder(folder)).status).toBe(403);
+      } finally { await raw`UPDATE users SET component_preferences='{}' WHERE id='member'`; }
+    }
+    await raw`UPDATE projects SET owner_user_id='other' WHERE id=${project}`;
+    await blocked();
+    await raw`UPDATE projects SET owner_user_id='member' WHERE id=${project}`;
+    await raw`UPDATE tasks SET owner_user_id='other' WHERE id=${task}`;
+    await blocked();
+    await raw`UPDATE tasks SET owner_user_id='member' WHERE id=${task}`;
+    await raw`UPDATE sessions SET project_id=NULL WHERE id=${p.session}`;
+    await blocked();
+    await raw`UPDATE sessions SET project_id=${project},archived=true WHERE id=${p.session}`;
+    await blocked();
   });
 
 });
