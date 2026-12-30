@@ -1,6 +1,7 @@
+import { sortControls } from '@cdk/sort';
 import { Table } from '@cdk/table';
 import { File, FileAudio, FileImage, FileVideo, FolderOpen, Folder, FolderTree, Paperclip, Search } from 'lucide-react';
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { filePageSize, folderPageSize, type ArtifactListing, type ArtifactSort, type AttachmentFile } from '@/lib/artifacts';
 import { bytes, button, control, divider, hover, Pager, panel, selected, subtle } from './display';
 
@@ -37,7 +38,7 @@ export function Folders({data, filter, change}: Browse) {
   </nav>;
 }
 
-function SearchFiles({filter, change}: Omit<Browse,'data'>) {
+function SearchFiles({filter, change, sort}: Omit<Browse,'data'> & {sort: ReactNode}) {
   const [term, setTerm] = useState(filter.q);
   return <form role="search" aria-label="Filter attachments" className="flex min-w-0 flex-wrap gap-2"
     onSubmit={event => { event.preventDefault(); change({q: term.trim(), page: 1}); }}>
@@ -46,16 +47,17 @@ function SearchFiles({filter, change}: Omit<Browse,'data'>) {
         aria-label="Find a file or session" placeholder="Find a file or session" className={control + ' flex-1'} />
       <button type="submit" className={button} aria-label="Search files"><Search size={16} aria-hidden /></button>
     </div>
-    <select aria-label="Sort files" value={filter.order} className={control}
-      onChange={e => change({order: e.target.value as ArtifactSort, page: 1})}>
-      <option value="recent">Newest first</option><option value="name">Name A–Z</option><option value="size">Largest first</option>
-    </select>
+    {sort}
     {filter.q && <button type="button" className={button} onClick={() => change({q: '', page: 1})}>Clear filter</button>}
   </form>;
 }
 
 export function Files({ data, filter, change, open, current }: Browse & {open: (file: AttachmentFile) => void; current?: string}) {
   const unavailable = !!filter.folder && !data.selected_folder;
+  const sorting = sortControls<ArtifactSort>({
+    labels: {recent: 'Newest first', name: 'Name A–Z', size: 'Largest first'},
+    value: filter.order, ascending: ['name'], change: order => change({order, page: 1}),
+  });
   return <section aria-label="Session attachments" className={panel + ' self-start'}>
     <div className="space-y-3 p-4">
       <nav className="flex min-w-0 flex-wrap items-center gap-2 text-sm font-medium" aria-label="Current folder">
@@ -66,7 +68,7 @@ export function Files({ data, filter, change, open, current }: Browse & {open: (
         {filter.folder && <><span aria-hidden>/</span><span className="break-all">{data.selected_folder?.title ?? 'Folder unavailable'}</span></>}
         <span className={'ml-auto text-xs font-normal ' + subtle}>{data.total} {data.total === 1 ? 'file' : 'files'}</span>
       </nav>
-      {!unavailable && <SearchFiles key={filter.q} filter={filter} change={change} />}
+      {!unavailable && <SearchFiles key={filter.q} filter={filter} change={change} sort={sorting.select('Sort files', control)} />}
     </div>
     {unavailable ? <p role="status" className={'border-t px-4 py-8 text-center text-sm ' + divider}>
       This folder is empty or no longer available. Choose another folder or open All attachments.
@@ -80,11 +82,11 @@ export function Files({ data, filter, change, open, current }: Browse & {open: (
         headClassName={'border-y bg-slate-50 text-xs dark:bg-slate-800 ' + divider + ' ' + subtle}
         bodyClassName="divide-y divide-slate-100 dark:divide-slate-800"
         columns={[
-          { key: 'name', header: 'Name', min: 136, sort: filter.order === 'name' ? 'ascending' : undefined,
+          { key: 'name', ...sorting.column('name', 'Name'), min: 136,
             className: 'px-4 py-2 font-medium' },
-          { key: 'size', header: 'Size', min: 78, sort: filter.order === 'size' ? 'descending' : undefined,
+          { key: 'size', ...sorting.column('size', 'Size'), min: 78,
             className: 'w-[5.75rem] py-2 pr-3 text-right font-medium lg:pr-4' },
-          { key: 'added', header: 'Added', min: 98, sort: filter.order === 'recent' ? 'descending' : undefined,
+          { key: 'added', ...sorting.column('recent', 'Added'), min: 98,
             className: 'hidden w-28 py-2 pr-4 text-right font-medium sm:table-cell' },
         ]}>
           {data.files.map(file => {
