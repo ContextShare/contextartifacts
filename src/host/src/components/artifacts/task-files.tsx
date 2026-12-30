@@ -1,11 +1,12 @@
 import { ArrowLeft, Code2, Eye, LockKeyhole, RefreshCw } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { HistoryConflictError } from '@cdk/history';
 import { ArtifactPreview } from '@/components/artifact-preview';
 import { usePinnedArtifact } from '@/components/pinned-artifact';
-import { previewLink, previewSource, visualFor, type PreviewDocument, type PreviewSource } from '@/lib/artifact-preview';
+import { approvalFolderLink, approvalUpload, previewLink, previewSource, visualFor, type PreviewDocument, type PreviewSource } from '@/lib/artifact-preview';
 import { uiAuthHeaders } from '@/lib/client-auth';
-import { refreshComponentSettings } from '@/lib/use-component-settings';
-import type { AssetChange, AssetDocument, AssetFolder, AssetTaskListing } from '@/lib/task-assets/contract';
+import { refreshComponentSettings, useComponentEnabled } from '@/lib/use-component-settings';
+import type { AssetChange, AssetDocument, AssetFolder, AssetTaskListing, TaskAsset } from '@/lib/task-assets/contract';
 import { button, panel, selected, subtle } from './display';
 import { FolderContents, TaskFolders } from './task-browser';
 import { changed, TaskEditor, type Draft } from './task-editor';
@@ -16,6 +17,7 @@ type Location = {task?: string; file?: string; q: string; page: number; attachme
 type Data = AssetTaskListing | AssetFolder;
 type Load = {location: Location; data?: Data; preview?: AssetDocument; error?: string};
 const unavailable = 'This task or file is unavailable. Check your access and try again.';
+const updatedFile = 'Artifacts found a newer version. Refresh task files before applying changes.';
 
 class RequestError extends Error {
   constructor(public code = '', public lostAccess = false) { super(code); }
@@ -60,12 +62,17 @@ function FileContents({doc}: {doc: PreviewDocument}) {
 }
 
 function PinnedPreview({target,active}: {target: PreviewSource; active: boolean}) {
-  const {doc,error,reload} = usePinnedArtifact(target,active);
+  const approvals = useComponentEnabled('contextapproval');
+  const enabled = !target.approval || approvals;
+  const {doc,error,reload} = usePinnedArtifact(target,active && enabled);
+  if (!enabled) return <p role="status">Approval is off.</p>;
   return <article aria-label="Task file preview" className={panel + ' min-w-0 space-y-3 p-3 [overflow-wrap:anywhere] sm:p-5'}>
     <header className="flex flex-wrap items-center gap-2">
       {target.approval && <a className={button} href={'/approvals?id=' + target.approval}>
         <ArrowLeft size={15} aria-hidden /> Approval
       </a>}
+      {target.approval && approvalUpload(target.pin) &&
+        <a className={button} href={approvalFolderLink({approval:target.approval})}>Approval folder</a>}
       <a className={button} href={'/artifacts?task_id=' + encodeURIComponent(target.task)}>Open task folder</a>
       <button className={button + ' ml-auto'} type="button" onClick={reload}>
         <RefreshCw size={15} aria-hidden /> Refresh
@@ -107,6 +114,7 @@ export function TaskFiles(props: FileProps) {
 }
 
 function FileBrowser({active, onDirty}: FileProps) {
+  const approvals = useComponentEnabled('contextapproval');
   const [location,setLocation] = useState(initial);
   const [load,setLoad] = useState<Load>();
   const [draft,setDraft] = useState<Draft>();
@@ -206,19 +214,43 @@ function FileBrowser({active, onDirty}: FileProps) {
     refreshComponentSettings();
   }
 
-  async function readHistory<T>(query: string, signal: AbortSignal) {
-    if (!draft?.saved || !active || document.hidden || !path) throw new RequestError();
+  async function readHistory<T>(file: TaskAsset, query: string, signal: AbortSignal) {
+    if (!folder || !active || document.hidden || !path || !folder.files.some(f=>f.id===file.id)) throw new RequestError();
     try {
-      return await request<T>(path+'/'+encodeURIComponent(draft.saved.file.id)+'?'+query,signal,identity.current);
+      return await request<T>(path+'/'+encodeURIComponent(file.id)+'?'+query,signal,identity.current);
     } catch (reason) {
       if (!signal.aborted && reason instanceof RequestError && reason.lostAccess) failAccess();
       throw reason;
     }
   }
 
-  async function edit(id?: string, write = false, restoreVersion?: number) {
-    if (pending.current || !folder || !active || document.hidden || !path) return;
-    if (restoreVersion !== undefined && (!write || !draft?.saved || stale || conflict || dirty)) return;
+  function markConflict() {
+    if (draft) setConflict(true);
+    else setError(updatedFile);
+  }
+
+  function history(file: TaskAsset) {
+    if (!folder) return null;
+    return <TaskHistory file={file} task={folder.task}
+      disabled={saving || dirty || !!stale || conflict || !folder.storage.mounted}
+      read={(query,signal) => readHistory(file,query,signal)} conflict={markConflict}
+      edit={draft?.saved && (text => {
+        if (pending.current || dirty || stale || conflict || document.hidden) throw new HistoryConflictError(updatedFile);
+        setError(undefined);
+        setDraft({...draft,content:text});
+        requestAnimationFrame(() => document.getElementById('asset-text')?.focus());
+      })}
+      restore={selected => edit(file.id,true,{head:file,selected})} />;
+  }
+
+  async function edit(id?: string, write = false, restore?: {head:TaskAsset; selected:AssetDocument}) {
+    if (pending.current || !folder || !active || document.hidden || !path) {
+      if (restore) throw new HistoryConflictError('Artifacts cannot apply a version while the file is unavailable or busy.');
+      return;
+    }
+    if (restore && (!write || stale || conflict || dirty || id !== restore.head.id ||
+      restore.selected.file.id !== id || restore.selected.file.version >= restore.head.version ||
+      folder.files.find(f=>f.id===id)?.version !== restore.head.version)) throw new HistoryConflictError(updatedFile);
     setError(undefined);
     setNotice('');
     if (!id && !write) {
@@ -233,14 +265,19 @@ function FileBrowser({active, onDirty}: FileProps) {
     setSaving(true);
     try {
       let body: AssetChange | undefined;
-      if (write && draft) {
+      if (restore) {
+        // Send the reviewed head and historical version only. The server
+        // rechecks ownership and copies the immutable source under its lock.
+        body = {version:restore.head.version,restore_version:restore.selected.file.version};
+      } else if (write && draft) {
         if (!draft.saved) body = {name:draft.name,content:draft.content};
-        else if (restoreVersion !== undefined) body = {version:draft.saved.file.version,restore_version:restoreVersion};
         else body = {version:draft.saved.file.version,content:draft.content};
       }
       const url = path + (id ? '/'+encodeURIComponent(id) : '');
       const doc = await request<AssetDocument>(url,controller.signal,identity.current,body);
       if (!doc.file?.id || (id && doc.file.id !== id) || typeof doc.content !== 'string') throw new RequestError();
+      if (restore && (doc.file.version !== restore.head.version+1 || doc.file.sha256 !== restore.selected.file.sha256 ||
+          doc.content !== restore.selected.content)) throw new RequestError();
       if (write) {
         // A conflict in a direct-link editor can be resolved as a new file.
         // Keep the preview on the document that was actually saved.
@@ -258,8 +295,13 @@ function FileBrowser({active, onDirty}: FileProps) {
         requestAnimationFrame(() => document.getElementById('asset-text')?.focus());
       }
     } catch (reason) {
-      if (reason instanceof RequestError && reason.lostAccess) failAccess();
-      else if (reason instanceof RequestError && reason.code === 'VERSION_CONFLICT') setConflict(true);
+      if (reason instanceof RequestError && reason.lostAccess) {
+        failAccess();
+        if (restore) throw new HistoryConflictError(unavailable);
+      } else if (reason instanceof RequestError && reason.code === 'VERSION_CONFLICT') {
+        markConflict();
+        if (restore) throw new HistoryConflictError(draft ? 'Artifacts found a newer version. Close history and reload the file.' : updatedFile);
+      }
       else {
         const messages: Record<string,string> = {
           NAME_CONFLICT:'This filename is already in use. Choose another name.',
@@ -268,8 +310,10 @@ function FileBrowser({active, onDirty}: FileProps) {
           TASK_QUOTA:'This task has reached its storage limit.',
           STORAGE_UNAVAILABLE:'Task storage is unavailable. Check the mount and try again.',
         };
-        setError((reason instanceof RequestError && messages[reason.code]) ||
-          (write ? 'Save could not be confirmed. Check the saved version before retrying.' : 'Unable to read the saved file.'));
+        const message=(reason instanceof RequestError && messages[reason.code]) ||
+          (write ? 'Save could not be confirmed. Check the saved version before retrying.' : 'Unable to read the saved file.');
+        setError(message);
+        if (restore) throw new HistoryConflictError(message);
       }
     } finally {
       window.clearTimeout(timeout);
@@ -292,6 +336,7 @@ function FileBrowser({active, onDirty}: FileProps) {
         if (discard()) navigate({...location,task:undefined,file:undefined,attachmentPage:1});
       }}><ArrowLeft size={15} aria-hidden />All tasks</button>
       {folder && <h2 className="min-w-0 break-words text-lg font-semibold [overflow-wrap:anywhere]">{folder.task.title}</h2>}
+      {approvals && folder && !draft && <a className={button} href={approvalFolderLink({task:folder.task.id})}>Approval previews</a>}
     </div>}
     <div ref={content} tabIndex={-1} className="min-w-0 scroll-mt-20 space-y-4 rounded-lg outline-offset-2">
       {!current ? <p className={panel+' p-5 text-sm'} role="status">Loading task files…</p>
@@ -310,31 +355,25 @@ function FileBrowser({active, onDirty}: FileProps) {
               <ArrowLeft size={15} aria-hidden />Open task folder
             </button>
             <h3 className="font-semibold">{current.preview.file.name}</h3>
-            <p className={'text-sm ' + subtle}>Version {current.preview.file.version} · Read only</p>
+            <p className={'text-sm ' + subtle}>Version {current.preview.file.version}</p>
             <FileContents doc={current.preview} />
-            <a href={previewLink({task:location.task!,pin:{asset_id:current.preview.file.id,
-              version:current.preview.file.version,sha256:current.preview.file.sha256}})}
-              className={button + ' mr-2'}>Open saved version</a>
-            <button type="button" className={button} disabled={saving || !data.storage.mounted}
-              onClick={() => void edit(current.preview?.file.id)}>Open editor</button>
+            <div className="flex flex-wrap items-center gap-2">
+              <a href={previewLink({task:location.task!,pin:{asset_id:current.preview.file.id,
+                version:current.preview.file.version,sha256:current.preview.file.sha256}})}
+                className={button}>Open saved version</a>
+              <button type="button" className={button} disabled={saving || !data.storage.mounted}
+                onClick={() => void edit(current.preview?.file.id)}>Open editor</button>
+              <div className="ml-auto">{history(current.preview.file)}</div>
+            </div>
           </article> : folder ? draft ?
             <TaskEditor draft={draft} folder={folder} saving={saving} error={error} conflict={!!stale || conflict}
               edit={next => {setDraft(next); setError(undefined); if (!next.saved) setConflict(false);}}
               close={() => {if (discard()) navigate({...location});}}
               reload={() => {if (discard()) void edit(draft.saved?.file.id);}}
               save={() => void edit(draft.saved?.file.id,true)}>
-              {draft.saved && <TaskHistory file={draft.saved.file} task={folder.task}
-                disabled={saving || dirty || !!stale || conflict || !folder.storage.mounted}
-                read={readHistory} conflict={() => setConflict(true)}
-                edit={text => {
-                  if (pending.current || dirty || stale || conflict || document.hidden) return;
-                  setError(undefined);
-                  setDraft({...draft,content:text});
-                  requestAnimationFrame(() => document.getElementById('asset-text')?.focus());
-                }}
-                restore={version => edit(draft.saved?.file.id,true,version)} />}
+              {draft.saved && history(draft.saved.file)}
             </TaskEditor>
-            : <FolderContents folder={folder} path={path} open={id => void edit(id)}
+            : <FolderContents folder={folder} path={path} open={id => void edit(id)} history={history}
                 page={attachmentPage => navigate({...location,attachmentPage})} />
           : 'tasks' in data && <TaskFolders data={data} q={location.q}
               search={(q,page) => navigate({...location,q,page})}

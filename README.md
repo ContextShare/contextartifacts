@@ -8,7 +8,7 @@ The full application imports the reviewed [host sources](src/host) and their
 tests from the versioned package. The core build verifies every destination
 and checksum before compiling. Host modules run inside the authenticated
 application with its existing database, authorization and audit boundaries.
-The plain build excludes these modules. Core 0.4.65 or newer in the 0.4
+The plain build excludes these modules. Core 0.4.66 or newer in the 0.4
 series supports this integration.
 
 The original implementation and history through
@@ -28,19 +28,38 @@ HTML source has a .txt suffix. A pinned Approval link rechecks the question,
 owner, session, project and exact file version. See the
 [Artifacts guide](https://github.com/ContextShare/contextshare/blob/main/docs/components/artifacts.md).
 
+## Approval previews
+
+Open **Approval previews** in Artifacts, a project or a task folder to
+browse private HTML pages attached by the waiting plugin. **Approval folder**
+on a question opens `/artifacts?approval_folder=<UUID>`. Each folder uses
+the approval ID under the session’s recorded project or, without a project,
+its task. Select a saved revision and option to inspect the isolated page.
+**Open approval** returns to the original question.
+
+Core migration 070 keeps these immutable pages separate from writable task
+files. The folder API returns metadata only. Each page read requires the
+owner’s browser, both components enabled, the original session binding and
+an exact approval, task, asset, version and digest. See the
+[Codex upload instructions](https://github.com/ContextShare/contextshare/blob/main/docs/approval-adapter.md#attach-an-html-preview).
+
 ## Version history
 
-In a private task file, open **Document history** to preview previous
-versions of Markdown, text, HTML or JSON. Edit a version as a draft or restore
-it as a new version. The owner and task remain fixed. Core migration 056
-records the current pointer for existing files and each subsequent write.
-Existing message attachments remain read-only.
+Use the history button at the lower right of a private file, live preview
+or editor. The dialog opens on the latest saved version. Scroll up for
+newer versions or down for older ones, or use the navigation buttons.
+Review the text and digest for Markdown, plain text, HTML or JSON. In the
+editor, **Edit version** loads a local draft. **Apply** and **Confirm apply**
+copy the selected version into a new save. A newer edit blocks the apply
+until you reload. Earlier versions and pinned previews keep their original
+content. Message attachments remain read-only. Core migration 056 records
+the current pointer for existing files and each subsequent write.
 
 The history view uses the pinned ContextShare CDK in `lib/ui/history.tsx`.
 
 ## Library entry point
 
-Version 0.3.2 normalizes a single inbound voice recording to a minimal PCM
+Version 0.3.3 normalizes a single inbound voice recording to a minimal PCM
 WAV. It is a dependency-free Node.js 22 ESM library. It runs entirely in
 memory, without storage, playback, account access or network calls.
 

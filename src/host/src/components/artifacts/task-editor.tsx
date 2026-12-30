@@ -133,11 +133,10 @@ export function TaskEditor({draft, folder, saving, error, conflict, edit, save, 
       </button>
       <button type="button" className={button} disabled={saving} onClick={close}>Cancel</button>
       <p className={'text-xs ' + subtle}>Only you can read this file. Changes stay in this tab until you save.</p>
+      {children && <div className="ml-auto flex items-center gap-2">
+        {changed(draft) && <p className={'text-xs ' + subtle}>Save or discard your changes before applying another version.</p>}
+        {children}
+      </div>}
     </div>
-    {children && <div className="min-w-0 space-y-1">
-      <p className={'text-xs ' + subtle}>{changed(draft) ? 'Save or discard your changes before editing or restoring another version.' :
-        'Edit a version as a draft, or restore it as a new saved version.'}</p>
-      {children}
-    </div>}
   </section>;
 }

@@ -1,8 +1,8 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import { previewLink } from '@/lib/artifact-preview';
 import { Download, Eye, FilePlus2, FileText, Folder, Paperclip, Search } from 'lucide-react';
-import { assetLimits, type AssetFolder, type AssetTaskListing } from '@/lib/task-assets/contract';
+import { assetLimits, type AssetFolder, type AssetTaskListing, type TaskAsset } from '@/lib/task-assets/contract';
 import { button, bytes, control, divider, hover, Pager, panel, primary, subtle } from './display';
 
 export function TaskFolders({data, q, search, open}: {
@@ -43,8 +43,9 @@ export function TaskFolders({data, q, search, open}: {
   </section>;
 }
 
-export function FolderContents({folder, path, open, page}: {
+export function FolderContents({folder, path, open, page, history}: {
   folder: AssetFolder; path: string; open: (id?: string) => void; page: (value: number) => void;
+  history: (file: TaskAsset) => ReactNode;
 }) {
   const {task,storage} = folder;
   const full = task.changes >= assetLimits.changes || task.written_bytes >= assetLimits.writtenBytes;
@@ -64,7 +65,7 @@ export function FolderContents({folder, path, open, page}: {
           {full ? 'This task has reached its save limit.' : 'This task has reached its file limit.'}</p>}
       </header>
       {!folder.files.length && <p className={'px-4 pb-5 text-sm ' + subtle}>No private files yet.</p>}
-      <ul>{folder.files.map(file => <li key={file.id} className={'flex min-w-0 items-center gap-2 border-t pr-3 ' + divider}>
+      <ul>{folder.files.map(file => <li key={file.id} className={'flex min-w-0 flex-wrap items-center gap-2 border-t pr-3 ' + divider}>
         <button type="button" className={'flex min-w-0 flex-1 items-start gap-3 p-4 text-left disabled:opacity-60 ' + hover}
           aria-label={'Open file ' + file.name} disabled={!storage.mounted} onClick={() => open(file.id)}>
           <FileText size={17} aria-hidden className="mt-0.5 shrink-0 text-sky-700 dark:text-sky-300" />
@@ -75,11 +76,14 @@ export function FolderContents({folder, path, open, page}: {
             </span>
           </span>
         </button>
-        {storage.mounted && /\.(json|html)$/i.test(file.name) && <a className={button}
+        {storage.mounted && <div className="ml-auto flex items-center gap-1 self-end pb-2">
+        {/\.(json|html)$/i.test(file.name) && <a className={button}
           href={previewLink({task:task.id,pin:{asset_id:file.id,version:file.version,sha256:file.sha256}})}
           aria-label={'Preview ' + file.name} title="Preview saved version"><Eye size={16} aria-hidden /></a>}
-        {storage.mounted && <a className={button} download href={path+'/'+file.id+'?download=1'}
-          aria-label={'Download ' + file.name} title="Download"><Download size={15} aria-hidden /></a>}
+        <a className={button} download href={path+'/'+file.id+'?download=1'}
+          aria-label={'Download ' + file.name} title="Download"><Download size={15} aria-hidden /></a>
+        {history(file)}
+        </div>}
       </li>)}</ul>
     </section>
     <section aria-label="Task attachments" className={panel}>
