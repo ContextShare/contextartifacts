@@ -1,11 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { ArrowLeft, Eye, Folder, MessageSquare, RefreshCw } from 'lucide-react';
 import {
   approvalFolderLink, approvalFolderParams, approvalFolderQuery, previewLink, type ApprovalFolder, type ApprovalFolderData,
 } from '@/lib/artifact-preview';
 import { uiAuthHeaders } from '@/lib/client-auth';
 import { refreshComponentSettings } from '@/lib/use-component-settings';
-import { button, bytes, divider, hover, Pager, panel, subtle } from './display';
+import { button, bytes, divider, hover, Pager, panel, primary, subtle } from './display';
 
 function Scope({folder}: {folder:ApprovalFolder}) {
   const project = folder.project_id;
@@ -15,17 +15,49 @@ function Scope({folder}: {folder:ApprovalFolder}) {
   </a>;
 }
 
-function PageList({folder,files}: Extract<ApprovalFolderData,{folder:ApprovalFolder}>) {
+type Detail = Extract<ApprovalFolderData,{folder:ApprovalFolder}>;
+
+function PageList({folder,files,link,saving,linked}: Detail & {
+  link:(project:string)=>void; saving?:boolean; linked?:boolean;
+}) {
+  const target = folder.project_id === null ? folder.pin_project : undefined;
+  const [review,setReview] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const project = useRef<HTMLAnchorElement>(null);
+  const question = useId();
+  useEffect(() => { if (linked) project.current?.focus(); },[linked]);
+  function cancel() {
+    if (saving) return;
+    setReview(false);
+    trigger.current?.focus();
+  }
   return <section className={panel} aria-label="Approval folder">
-    <header className="space-y-3 p-4">
+    <header className="space-y-3 p-4" onKeyDown={event => {
+      if (review && event.key === 'Escape') { event.preventDefault(); cancel(); }
+    }}>
       <Scope folder={folder} />
       <h2 className="break-all font-mono text-base font-semibold">approval/{folder.id}/</h2>
       <p dir="auto" className="break-words [overflow-wrap:anywhere]">{folder.title}</p>
       <div className="flex flex-wrap gap-2">
         <a className={button} href={'/approvals?id='+folder.id}><MessageSquare size={15} aria-hidden /> Open approval</a>
-        {folder.project_id && <a className={button} href={'/projects/'+encodeURIComponent(folder.project_id)}>Open project</a>}
+        {folder.project_id && <a ref={project} className={button} href={'/projects/'+encodeURIComponent(folder.project_id)}>Open project</a>}
         <a className={button} href={'/artifacts?task_id='+encodeURIComponent(folder.task_id)}>Open task folder</a>
+        {target?.id && target.name?.trim() && <button ref={trigger} type="button" className={button}
+          aria-expanded={review} disabled={saving} onClick={() => setReview(!review)}>Link to project</button>}
       </div>
+      {target && review && <div role="group" aria-labelledby={question} aria-busy={saving}
+        className="min-w-0 space-y-2 rounded-lg bg-slate-50 p-3 text-sm [overflow-wrap:anywhere] dark:bg-slate-950">
+        <p id={question}>Link this approval folder to <bdi className="font-semibold">{target.name}</bdi>?</p>
+        <p className={subtle}>Project ID <code>{target.id}</code></p>
+        <p>Saved previews stay private. The task and session stay where they are.</p>
+        <div className="flex flex-wrap gap-2">
+          <button autoFocus type="button" className={button} disabled={saving} onClick={cancel}>Cancel</button>
+          <button type="button" className={primary} disabled={saving} onClick={() => link(target.id)}>
+            {saving ? 'Linking…' : 'Confirm link'}
+          </button>
+        </div>
+      </div>}
+      {linked && <p role="status" className="text-sm [overflow-wrap:anywhere]">Folder linked to <bdi>{folder.project_name}</bdi>.</p>}
     </header>
     <ul>{files.map(file => <li key={file.pin.asset_id} className={'border-t '+divider}>
       <a className={'flex items-start gap-3 p-4 text-sm '+hover} aria-label={'Preview '+file.name}
@@ -42,13 +74,21 @@ function PageList({folder,files}: Extract<ApprovalFolderData,{folder:ApprovalFol
   </section>;
 }
 
-type State = {key:string; data?:ApprovalFolderData; failed?:boolean};
+const unavailable = 'This approval folder is unavailable. Check your access and try again.';
+type State = {key:string; data?:ApprovalFolderData; failed?:string; saving?:boolean; linked?:boolean};
+
+function sameAccount(identity:string) {
+  const current = uiAuthHeaders();
+  return !!identity && !current.Authorization && current['X-PCP-CSRF'] === identity;
+}
 
 export function ApprovalFolders({active}: {active:boolean}) {
   const [query,change] = useState(() => approvalFolderQuery(new URLSearchParams(window.location.search)));
   const key = query && '/api/v1/artifacts/approvals?' + approvalFolderParams(query);
   const [state,setState] = useState<State>();
   const [attempt,retry] = useState(0);
+  const identity = useRef('');
+  const pending = useRef<AbortController>();
   const refresh = () => retry(n => n+1);
   useEffect(() => {
     setState(undefined);
@@ -56,29 +96,70 @@ export function ApprovalFolders({active}: {active:boolean}) {
     const controller = new AbortController();
     const timeout = window.setTimeout(() => controller.abort(),30000);
     const headers = uiAuthHeaders();
-    const sameAccount = () => !!headers['X-PCP-CSRF'] && !headers.Authorization &&
-      uiAuthHeaders()['X-PCP-CSRF'] === headers['X-PCP-CSRF'] && !uiAuthHeaders().Authorization;
+    const csrf = headers['X-PCP-CSRF'];
     let live = true;
     async function load(url:string) {
-      if (!sameAccount()) throw new Error();
+      if (headers.Authorization || !sameAccount(csrf)) throw new Error();
       const res = await fetch(url,{headers,cache:'no-store',credentials:'same-origin',redirect:'error',
         referrerPolicy:'no-referrer',signal:controller.signal});
       if (!res.ok) throw new Error();
       const data:ApprovalFolderData = await res.json();
-      if (!sameAccount() || ('folder' in data ? data.folder.id !== query?.approval || !Array.isArray(data.files)
+      if (!sameAccount(csrf) || ('folder' in data ? data.folder.id !== query?.approval || !Array.isArray(data.files)
         : query?.approval || !Array.isArray(data.folders))) throw new Error();
-      if (live && !document.hidden) setState({key:url,data});
+      if (live && !document.hidden) {
+        identity.current = csrf;
+        setState({key:url,data});
+      }
     }
     void load(key).catch(() => {
       if (!live) return;
       refreshComponentSettings();
-      setState({key,failed:true});
+      setState({key,failed:unavailable});
     }).finally(() => window.clearTimeout(timeout));
-    return () => {live = false; controller.abort(); window.clearTimeout(timeout);};
+    return () => {
+      live = false;
+      controller.abort();
+      window.clearTimeout(timeout);
+      pending.current?.abort();
+      pending.current = undefined;
+      identity.current = '';
+    };
   },[active,key,query,attempt]);
   const current = active && state?.key === key ? state : undefined;
   const data = current?.data;
   if (!query) return <p role="alert">Check the approval folder link.</p>;
+  async function link(project:string) {
+    if (!key || !query?.approval || !data || !('folder' in data) || data.folder.project_id !== null ||
+        data.folder.pin_project?.id !== project || pending.current || document.hidden) return;
+    const csrf = identity.current;
+    const controller = new AbortController();
+    pending.current = controller;
+    const timeout = window.setTimeout(() => controller.abort(),30000);
+    setState({key,data,saving:true});
+    let failed = 'Could not verify the link. Refresh to check the current project.';
+    try {
+      if (!sameAccount(csrf)) throw new Error();
+      const response = await fetch(key,{method:'POST',cache:'no-store',credentials:'same-origin',redirect:'error',
+        referrerPolicy:'no-referrer',signal:controller.signal,
+        headers:{'X-PCP-CSRF':csrf,'Content-Type':'application/json'},body:JSON.stringify({project_id:project,confirm:true})});
+      if (response.status === 409) failed = 'The folder or project changed. Refresh and review the current project.';
+      if ([401,403,404].includes(response.status)) failed = unavailable;
+      if (!response.ok) throw new Error();
+      const next:Detail = await response.json();
+      if (next.folder?.id !== query.approval || next.folder.task_id !== data.folder.task_id ||
+          next.folder.project_id !== project || !next.folder.project_name || !Array.isArray(next.files) ||
+          !sameAccount(csrf)) throw new Error();
+      if (pending.current === controller && !document.hidden) setState({key,data:next,linked:true});
+    } catch {
+      if (pending.current !== controller) return;
+      if (!sameAccount(csrf)) failed = unavailable;
+      if (failed === unavailable) refreshComponentSettings();
+      setState({key,failed});
+    } finally {
+      window.clearTimeout(timeout);
+      if (pending.current === controller) pending.current = undefined;
+    }
+  }
   function page(value:number) {
     if (!query) return;
     const next = {...query,page:value};
@@ -89,11 +170,12 @@ export function ApprovalFolders({active}: {active:boolean}) {
     <div className="flex flex-wrap gap-2">
       {(query.approval || query.project || query.task) &&
         <a href={approvalFolderLink()} className={button}><ArrowLeft size={15} aria-hidden /> All approval folders</a>}
-      <button className={button+' ml-auto'} type="button" onClick={refresh}><RefreshCw size={15} aria-hidden /> Refresh</button>
+      <button className={button+' ml-auto'} type="button" disabled={current?.saving} onClick={refresh}><RefreshCw size={15} aria-hidden /> Refresh</button>
     </div>
-    {current?.failed ? <p role="alert">This approval folder is unavailable. Check your access and try again.</p>
+    {current?.failed ? <p role="alert">{current.failed}</p>
       : !data ? <p role="status">Opening approval previews…</p>
-      : 'folder' in data ? <PageList {...data} /> : <section className={panel} aria-label="Approval folders">
+      : 'folder' in data ? <PageList {...data} link={link} saving={current?.saving} linked={current?.linked} />
+      : <section className={panel} aria-label="Approval folders">
         <h2 className="p-4 text-lg font-semibold [overflow-wrap:anywhere]">
           {query.project && data.folders[0]?.project_name ? data.folders[0].project_name+' / approval' :
             query.task && data.folders[0]?.task_title ? data.folders[0].task_title+' / approval' : 'Approval folders'}
