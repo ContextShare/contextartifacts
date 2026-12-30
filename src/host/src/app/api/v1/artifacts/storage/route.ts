@@ -1,14 +1,11 @@
-import { NextResponse, type NextRequest } from 'next/server';
+import type { NextRequest } from 'next/server';
+import { privateJson as reply } from '@/lib/private-json';
 import { artifactAccessCurrent } from '@/lib/artifact-access';
 import { storageMap } from '@/lib/artifact-storage';
 import { taskStorage } from '@/lib/task-assets/storage';
 import { authenticateUi } from '@/lib/ui-auth';
 
 export const dynamic = 'force-dynamic';
-
-function reply(data: unknown, status = 200) {
-  return NextResponse.json(data, { status, headers: { 'Cache-Control': 'private, no-store' } });
-}
 
 // Only the Artifacts settings panel requests storage details. No task, path
 // or session input can select a filesystem, and file listings omit these maps.

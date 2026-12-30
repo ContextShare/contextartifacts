@@ -1,5 +1,6 @@
 import { sql } from 'drizzle-orm';
-import { NextResponse, type NextRequest } from 'next/server';
+import type { NextRequest } from 'next/server';
+import { privateJson as reply } from '@/lib/private-json';
 import { artifactAccessCurrent } from '@/lib/artifact-access';
 import { storageMap } from '@/lib/artifact-storage';
 import { artifactSorts, filePageSize, folderPageSize, type ArtifactListing } from '@/lib/artifacts';
@@ -8,10 +9,6 @@ import { visibleSessionsFilter } from '@/lib/session-access';
 import { authenticateUi, type UiActor } from '@/lib/ui-auth';
 
 export const dynamic = 'force-dynamic';
-
-function reply(body: unknown, status = 200) {
-  return NextResponse.json(body, { status, headers: {'Cache-Control': 'private, no-store'} });
-}
 
 const inputs = new Set(['order','page','folder_page','session','q']);
 function parse(query: URLSearchParams) {
