@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { filePageSize, folderPageSize, type ArtifactListing, type ArtifactSort, type AttachmentFile } from '@/lib/artifacts';
 import { bytes, button, control, divider, hover, Pager, panel, selected, subtle } from './display';
 
-export type Filter = {folder: string | null; q: string; order: ArtifactSort; page: number; folder_page: number; refresh: number};
+export type Filter = {folder: string | null; q: string; order: ArtifactSort; page: number; folder_page: number};
 type Browse = { data: ArtifactListing; filter: Filter; change: (patch: Partial<Filter>) => void };
 
 export function Folders({data, filter, change}: Browse) {

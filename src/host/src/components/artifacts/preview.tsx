@@ -17,7 +17,7 @@ function Content({source, file}: {source: Source; file: AttachmentFile}) {
   return <div className="p-3 text-sm">Preview unavailable for this file type.</div>;
 }
 
-export function Preview({ file, close }: { file: AttachmentFile; close: () => void }) {
+export function Preview({ file, close, current }: { file: AttachmentFile; close: () => void; current: () => boolean }) {
   const [source, setSource] = useState<Source | null>(null);
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
@@ -27,12 +27,13 @@ export function Preview({ file, close }: { file: AttachmentFile; close: () => vo
     let active = true;
     const timeout = window.setTimeout(() => controller.abort(), 30000);
     async function load() {
+      if (document.hidden || !current()) throw Error();
       const response = await fetch('/api/v1/attachments/' + encodeURIComponent(file.id) + '/content', {
         headers: uiAuthHeaders(), cache: 'no-store', redirect: 'error', signal: controller.signal,
       });
       if (!response.ok) throw new Error();
       const blob = await response.blob();
-      if (blob.size !== file.size) throw new Error();
+      if (blob.size !== file.size || document.hidden || !current() || controller.signal.aborted) throw new Error();
       if (active) {
         url = URL.createObjectURL(blob);
         setSource({url, type: blob.type.toLowerCase().split(';')[0]});
@@ -45,7 +46,8 @@ export function Preview({ file, close }: { file: AttachmentFile; close: () => vo
       window.clearTimeout(timeout);
       if (url) URL.revokeObjectURL(url);
     };
-  }, [attempt, file.id, file.size]);
+  }, [attempt, file.id, file.size, current]);
+  if (document.hidden || !current()) return null;
 
   return <section aria-label="File details" className={panel + ' space-y-4 p-4 text-sm'}>
     <header className="flex items-start justify-between gap-2">

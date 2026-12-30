@@ -3,7 +3,7 @@
 import { useVisibleRead } from '@cdk/visible-read';
 import { Database, FolderKey, HardDrive, RefreshCw } from 'lucide-react';
 import type { ArtifactStorage, StorageMap } from '@/lib/artifacts';
-import { uiAuthHeaders } from '@/lib/client-auth';
+import { sameUiAccount, uiAuthHeaders } from '@/lib/client-auth';
 import { button, bytes, panel, subtle } from './display';
 
 function Directory({ value, task }: { value: StorageMap; task?: boolean }) {
@@ -51,10 +51,7 @@ export function StorageSettings() {
     if (!response.ok) throw new Error();
     const data = await response.json();
     if (!data?.task || !data.attachments) throw new Error();
-    return { data, current() {
-      const now = uiAuthHeaders();
-      return now.Authorization === headers.Authorization && now['X-PCP-CSRF'] === headers['X-PCP-CSRF'];
-    } };
+    return { data, current: () => sameUiAccount(headers) };
   }, { timeoutMs: 15000 });
   return <section aria-labelledby="storage-heading" className="min-w-0 space-y-3">
     <div className="flex flex-wrap items-center justify-between gap-3">

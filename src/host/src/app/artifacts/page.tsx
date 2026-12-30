@@ -1,8 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { FolderOpen, FileText, Paperclip, PanelsTopLeft } from 'lucide-react';
 import { SiteNav } from '@/components/site-nav';
 import { Attachments } from '@/components/artifacts/explorer';
@@ -10,15 +9,21 @@ import { TaskFiles } from '@/components/artifacts/task-files';
 import { ApprovalFolders } from '@/components/artifacts/approval-folders';
 import { approvalFolderLink, approvalFolderQuery, previewLink, previewSource } from '@/lib/artifact-preview';
 import { button, selected } from '@/components/artifacts/display';
-import { uiAuthHeaders } from '@/lib/client-auth';
-import { refreshComponentSettings, useComponentEnabled, useComponentSettingsState } from '@/lib/use-component-settings';
+import { useComponentPage } from '@/components/component-page';
+import { refreshComponentSettings, useComponentEnabled } from '@/lib/use-component-settings';
+
+function artifactLogin() {
+  const params = new URLSearchParams(window.location.search);
+  const folder = approvalFolderQuery(params);
+  const pin = previewSource(params);
+  const next = folder ? approvalFolderLink(folder) : pin ? previewLink(pin) : '/artifacts';
+  return '/login?next=' + encodeURIComponent(next);
+}
 
 export default function ArtifactsPage() {
-  const router = useRouter();
-  const {settings, failed} = useComponentSettingsState();
+  const {settings, failed, visible} = useComponentPage(artifactLogin);
   const enabled = useComponentEnabled('contextartifacts');
   const approvals = useComponentEnabled('contextapproval');
-  const [visible, setVisible] = useState(false);
   const [view, setView] = useState<'tasks'|'attachments'|'approvals'>(() =>
     typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('approval_folder') ? 'approvals' : 'tasks');
   const tasks = !!settings?.editable && view === 'tasks';
@@ -31,31 +36,6 @@ export default function ArtifactsPage() {
     setView(next);
     window.history.replaceState(window.history.state, '', next === 'approvals' ? approvalFolderLink() : '/artifacts');
   }
-  useEffect(() => {
-    function check() {
-      const auth = uiAuthHeaders();
-      if (!auth.Authorization && !auth['X-PCP-CSRF']) {
-        setVisible(false);
-        const params = new URLSearchParams(window.location.search);
-        const folder = approvalFolderQuery(params);
-        const pin = previewSource(params);
-        const next = folder ? approvalFolderLink(folder) : pin ? previewLink(pin) : '/artifacts';
-        router.replace('/login?next='+encodeURIComponent(next));
-      } else setVisible(!document.hidden);
-    }
-    function hide() { setVisible(false); }
-    document.addEventListener('visibilitychange', check);
-    window.addEventListener('pagehide', hide);
-    window.addEventListener('pageshow', check);
-    window.addEventListener('storage', check);
-    check();
-    return () => {
-      document.removeEventListener('visibilitychange', check);
-      window.removeEventListener('pagehide', hide);
-      window.removeEventListener('pageshow', check);
-      window.removeEventListener('storage', check);
-    };
-  }, [router, settings]);
 
   return <>
     <SiteNav localFindOnly={tasks || folders} />
@@ -79,7 +59,7 @@ export default function ArtifactsPage() {
           </div>}
           {tasks ? <TaskFiles active={visible} onDirty={setDirty} />
             : folders ? approvals ? <ApprovalFolders active={visible} /> : <p role="status">Approval is off.</p>
-            : visible ? <Attachments /> : null}
+            : <Attachments active={visible} />}
         </div>}
     </main>
   </>;
