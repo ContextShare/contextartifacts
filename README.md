@@ -8,14 +8,20 @@ The full application imports the reviewed [host sources](src/host) and their
 tests from the versioned package. The core build verifies every destination
 and checksum before compiling. Host modules run inside the authenticated
 application with its existing database, authorization and audit boundaries.
-The plain build excludes these modules. Artifacts 0.3.4 requires core
-0.4.68 or newer in the 0.4 series for this integration.
+The plain build excludes these modules. Artifacts 0.3.5 requires core
+0.4.69 or newer in the 0.4 series for this integration.
 
 The original implementation and history through
 [core 0.4.51](https://github.com/ContextShare/contextshare/tree/2b4b28f)
 remain available for comparison. Make feature changes in this repository.
 Run `npm test` for the library. The core integration suite runs the host
 tests from the packaged sources against a disposable database.
+
+## Attachment columns
+
+On a wide screen, drag a divider above the files or focus it and press
+the left or right arrow to resize a column. Your browser remembers each
+width. Double-click a divider or press Home to restore its original width.
 
 ## Interactive previews
 
@@ -75,7 +81,7 @@ The history view uses the pinned ContextShare CDK in `lib/ui/history.tsx`.
 
 ## Library entry point
 
-Version 0.3.4 normalizes a single inbound voice recording to a minimal PCM
+Version 0.3.5 normalizes a single inbound voice recording to a minimal PCM
 WAV. It is a dependency-free Node.js 22 ESM library. It runs entirely in
 memory, without storage, playback, account access or network calls.
 
