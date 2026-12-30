@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useVisibleRead } from '@cdk/visible-read';
 import { Database, FolderKey, HardDrive, RefreshCw } from 'lucide-react';
 import type { ArtifactStorage, StorageMap } from '@/lib/artifacts';
 import { uiAuthHeaders } from '@/lib/client-auth';
@@ -45,53 +45,26 @@ function Directory({ value, task }: { value: StorageMap; task?: boolean }) {
 }
 
 export function StorageSettings() {
-  const [data, setData] = useState<ArtifactStorage | null>();
-  const [revision, setRevision] = useState(0);
-  useEffect(() => {
-    const controller = new AbortController();
+  const { data, loading, failed, refresh } = useVisibleRead<ArtifactStorage>('artifact-storage', async signal => {
     const headers = uiAuthHeaders();
-    let active = true;
-    const timeout = window.setTimeout(() => controller.abort(), 15000);
-    const refresh = () => {
-      active = false;
-      controller.abort();
-      setData(undefined);
-      if (!document.hidden) setRevision(old => old+1);
-    };
-    document.addEventListener('visibilitychange', refresh);
-    window.addEventListener('pageshow', refresh);
-    window.addEventListener('storage', refresh);
-    if (!document.hidden) void (async () => {
-      try {
-        const response = await fetch('/api/v1/artifacts/storage', { headers, cache:'no-store', redirect:'error', signal:controller.signal });
-        if (!response.ok) throw new Error();
-        const next = await response.json();
-        const current = uiAuthHeaders();
-        if (!next?.task || !next.attachments || current.Authorization !== headers.Authorization ||
-          current['X-PCP-CSRF'] !== headers['X-PCP-CSRF']) throw new Error();
-        if (active) setData(next);
-      } catch { if (active) setData(null); }
-      finally { window.clearTimeout(timeout); }
-    })();
-    return () => {
-      active = false;
-      controller.abort();
-      window.clearTimeout(timeout);
-      document.removeEventListener('visibilitychange',refresh);
-      window.removeEventListener('pageshow',refresh);
-      window.removeEventListener('storage',refresh);
-    };
-  }, [revision]);
+    const response = await fetch('/api/v1/artifacts/storage', { headers, cache:'no-store', redirect:'error', signal });
+    if (!response.ok) throw new Error();
+    const data = await response.json();
+    if (!data?.task || !data.attachments) throw new Error();
+    return { data, current() {
+      const now = uiAuthHeaders();
+      return now.Authorization === headers.Authorization && now['X-PCP-CSRF'] === headers['X-PCP-CSRF'];
+    } };
+  }, { timeoutMs: 15000 });
   return <section aria-labelledby="storage-heading" className="min-w-0 space-y-3">
     <div className="flex flex-wrap items-center justify-between gap-3">
       <h2 id="storage-heading" className="text-lg font-semibold">Storage map</h2>
-      <button type="button" className={button} disabled={data===undefined}
-        onClick={() => {setData(undefined);setRevision(old => old+1);}}>
+      <button type="button" className={button} disabled={loading} onClick={refresh}>
         <RefreshCw aria-hidden size={14}/>Refresh storage
       </button>
     </div>
-    {data === undefined ? <p role="status" className={subtle + ' text-sm'}>Checking storage…</p>
-      : data === null ? <p role="alert" className="text-sm">Storage information is unavailable. Check your account access and refresh storage.</p>
+    {failed ? <p role="alert" className="text-sm">Storage information is unavailable. Check your account access and refresh storage.</p>
+      : !data ? <p role="status" className={subtle + ' text-sm'}>Checking storage…</p>
       : <>
         <Directory value={data.task} task />
         <Directory value={data.attachments} />
