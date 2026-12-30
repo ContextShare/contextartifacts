@@ -1,8 +1,9 @@
-import { visibleDemo } from '@features/approval/server';
+import { approvalFolders, readApprovalPreview, visibleDemo } from '@features/approval/server';
+import { approvalFolderQuery, approvalUpload } from '@/lib/artifact-preview';
 import { oidcMember } from '@/lib/oidc-access';
 import { sql } from 'drizzle-orm';
 import { NextResponse, type NextRequest } from 'next/server';
-import { componentAvailable } from '../component-settings';
+import { componentAvailable, componentEnabled } from '../component-settings';
 import { db } from '../db';
 import type { LifecycleTx } from '../session-writer-lock';
 import { authenticateUi, type UiActor } from '../ui-auth';
@@ -12,7 +13,7 @@ import { AssetError, change, filters, validateId } from './input';
 import { readAsset, readAttachment, taskStorage } from './storage';
 import { attachment, findFile, folder, history, listing, lockTask, readDocument, save } from './store';
 
-type Target = {task_id?: string; id?: string; attachment_id?: string};
+type Target = {task_id?: string; id?: string; attachment_id?: string; approvals?: true};
 const headers = {'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff'};
 const json = (data: unknown, status = 200) => NextResponse.json(data, {status, headers});
 
@@ -62,6 +63,18 @@ export async function taskAssets(request: NextRequest, target: Target = {}) {
     if ('error' in auth) return json({code: auth.code, error: 'Verify your sign-in and reload the page.'}, auth.status);
     const actor = auth.actor;
     if (actor.kind !== 'user' || !componentAvailable('contextartifacts')) denied();
+    if (target.approvals) {
+      const query = approvalFolderQuery(request.nextUrl.searchParams);
+      if (!query || request.method !== 'GET') throw new AssetError(400,'INVALID_ASSET','Check the approval folder link.');
+      return await db.transaction(async tx => {
+        await authorize(tx,request,actor,false);
+        if (!await componentEnabled('contextapproval',actor.userId,tx)) denied();
+        const data = await approvalFolders(tx,actor,query);
+        if (!data) throw new AssetError(404,'NOT_FOUND','The approval folder is unavailable.');
+        await authorize(tx,request,actor,false);
+        return json(data);
+      });
+    }
     const {task_id: task, id, attachment_id: media} = target;
     const write = request.method === 'POST' || request.method === 'PATCH';
     if (task !== undefined) validateId(task);
@@ -93,10 +106,17 @@ export async function taskAssets(request: NextRequest, target: Target = {}) {
       } else if (id && sha256 && version) {
         const missing = () => new AssetError(404, 'NOT_FOUND', 'The saved preview is unavailable for this task.');
         const pin = {asset_id:id.toLowerCase(),version,sha256};
-        if (approval && !await visibleDemo(tx,actor,approval,task,pin)) throw missing();
-        const doc = await readDocument(tx,actor,task,id,version);
-        if (doc.file.sha256 !== sha256) throw missing();
-        response = json(doc);
+        if (approvalUpload(pin)) {
+          if (!approval) throw missing();
+          const doc = await readApprovalPreview(tx,actor,approval,task,pin);
+          if (!doc) throw missing();
+          response = json(doc);
+        } else {
+          if (approval && !await visibleDemo(tx,actor,approval,task,pin)) throw missing();
+          const doc = await readDocument(tx,actor,task,id,version);
+          if (doc.file.sha256 !== sha256) throw missing();
+          response = json(doc);
+        }
       } else if (id) {
         response = json(listVersions ? await history(tx, actor, task, id, before)
           : await readDocument(tx, actor, task, id, version));
