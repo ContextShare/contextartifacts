@@ -8,14 +8,22 @@ The full application imports the reviewed [host sources](src/host) and their
 tests from the versioned package. The core build verifies every destination
 and checksum before compiling. Host modules run inside the authenticated
 application with its existing database, authorization and audit boundaries.
-The plain build excludes these modules. Artifacts 0.3.13 requires core
-0.4.84 or newer in the 0.4 series for this integration.
+The plain build excludes these modules. Artifacts 0.3.14 requires core
+0.4.97 or newer in the 0.4 series for this integration.
 
 The original implementation and history through
 [core 0.4.51](https://github.com/ContextShare/contextshare/tree/2b4b28f)
 remain available for comparison. Make feature changes in this repository.
 Jenkins checks the library on push. The core integration suite runs the host
 tests from the packaged sources against a disposable database.
+
+## Session attachments
+
+Choose a file in **Attachments** to preview it or download a copy. The
+Dashboard and Artifacts use the same viewer for images, audio and video.
+Audio previews include WAV, MP3, Ogg, FLAC, MP4 audio and AAC. Playback
+depends on your browser's codecs. **Download** remains available when the
+browser cannot play a file.
 
 ## Attachment columns
 
