@@ -63,7 +63,10 @@ project** lead to the linked project. Previews remain private. The task,
 session and original files stay in place.
 
 When the project changes during review, choose **Refresh** and check the
-new destination before confirming. The folder API accepts a signed-in
+new destination before confirming. Returning to a hidden tab refreshes
+the folder for the original account. Review the destination again if the
+confirmation closes. A refresh never submits or retries a link.
+The folder API accepts a signed-in
 owner’s CSRF-protected POST at
 `/api/v1/artifacts/approvals?approval_folder=<UUID>` with
 `{"project_id":"<reviewed project ID>","confirm":true}`. The server
