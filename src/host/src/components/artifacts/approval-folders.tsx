@@ -1,9 +1,10 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { ArrowLeft, Eye, Folder, MessageSquare, RefreshCw } from 'lucide-react';
+import { usePersonalRead } from '@/components/account-snapshot';
 import {
   approvalFolderLink, approvalFolderParams, approvalFolderQuery, previewLink, type ApprovalFolder, type ApprovalFolderData,
 } from '@/lib/artifact-preview';
-import { uiAuthHeaders } from '@/lib/client-auth';
+import { samePersonalSession, uiAuthHeaders } from '@/lib/client-auth';
 import { refreshComponentSettings } from '@/lib/use-component-settings';
 import { button, bytes, divider, hover, Pager, panel, primary, subtle } from './display';
 
@@ -75,58 +76,45 @@ function PageList({folder,files,link,saving,linked}: Detail & {
 }
 
 const unavailable = 'This approval folder is unavailable. Check your access and try again.';
-type State = {key:string; data?:ApprovalFolderData; failed?:string; saving?:boolean; linked?:boolean};
-
-function sameAccount(identity:string) {
-  const current = uiAuthHeaders();
-  return !!identity && !current.Authorization && current['X-PCP-CSRF'] === identity;
-}
+type LinkState = {source:Detail; failed?:string; saving?:boolean; linked?:Detail};
 
 export function ApprovalFolders({active}: {active:boolean}) {
   const [query,change] = useState(() => approvalFolderQuery(new URLSearchParams(window.location.search)));
   const key = query && '/api/v1/artifacts/approvals?' + approvalFolderParams(query);
-  const [state,setState] = useState<State>();
-  const [attempt,retry] = useState(0);
+  const [state,setState] = useState<LinkState>();
   const identity = useRef('');
   const pending = useRef<AbortController>();
-  const refresh = () => retry(n => n+1);
-  useEffect(() => {
-    setState(undefined);
-    if (!active || !key || !query) return;
-    const controller = new AbortController();
-    const timeout = window.setTimeout(() => controller.abort(),30000);
+  const {data: read, failed: readFailed, refresh} = usePersonalRead(active ? key : null, 30_000, async signal => {
+    if (!key || !query || signal.aborted || document.hidden) throw new Error();
     const headers = uiAuthHeaders();
     const csrf = headers['X-PCP-CSRF'];
-    let live = true;
-    async function load(url:string) {
-      if (headers.Authorization || !sameAccount(csrf)) throw new Error();
-      const res = await fetch(url,{headers,cache:'no-store',credentials:'same-origin',redirect:'error',
-        referrerPolicy:'no-referrer',signal:controller.signal});
-      if (!res.ok) throw new Error();
-      const data:ApprovalFolderData = await res.json();
-      if (!sameAccount(csrf) || ('folder' in data ? data.folder.id !== query?.approval || !Array.isArray(data.files)
-        : query?.approval || !Array.isArray(data.folders))) throw new Error();
-      if (live && !document.hidden) {
-        identity.current = csrf;
-        setState({key:url,data});
-      }
-    }
-    void load(key).catch(() => {
-      if (!live) return;
-      refreshComponentSettings();
-      setState({key,failed:unavailable});
-    }).finally(() => window.clearTimeout(timeout));
+    if (headers.Authorization || !samePersonalSession(csrf)) throw new Error();
+    const res = await fetch(key,{headers,cache:'no-store',credentials:'same-origin',redirect:'error',
+      referrerPolicy:'no-referrer',signal});
+    if (!res.ok) throw new Error();
+    const data:ApprovalFolderData = await res.json();
+    if (signal.aborted || document.hidden || !samePersonalSession(csrf)) throw new Error();
+    if ('folder' in data) {
+      if (!query.approval || data.folder?.id !== query.approval || !Array.isArray(data.files)) throw new Error();
+    } else if (query.approval || !Array.isArray(data.folders) || data.folders.some(folder => !folder?.id ||
+      (query.task && folder.task_id !== query.task) || (query.project && folder.project_id !== query.project))) throw new Error();
+    identity.current = csrf;
+    return data;
+  });
+
+  // Refreshing a folder discards its confirmation. Only a user action can issue a POST.
+  useEffect(() => {
+    if (readFailed) refreshComponentSettings();
+    if (!read) identity.current = '';
+    setState(undefined);
     return () => {
-      live = false;
-      controller.abort();
-      window.clearTimeout(timeout);
       pending.current?.abort();
       pending.current = undefined;
-      identity.current = '';
     };
-  },[active,key,query,attempt]);
-  const current = active && state?.key === key ? state : undefined;
-  const data = current?.data;
+  },[read,readFailed]);
+  const current = state?.source === read ? state : undefined;
+  const data = current?.linked ?? read;
+  const error = readFailed ? unavailable : current?.failed;
   if (!query) return <p role="alert">Check the approval folder link.</p>;
   async function link(project:string) {
     if (!key || !query?.approval || !data || !('folder' in data) || data.folder.project_id !== null ||
@@ -135,10 +123,10 @@ export function ApprovalFolders({active}: {active:boolean}) {
     const controller = new AbortController();
     pending.current = controller;
     const timeout = window.setTimeout(() => controller.abort(),30000);
-    setState({key,data,saving:true});
+    setState({source:data,saving:true});
     let failed = 'Could not verify the link. Refresh to check the current project.';
     try {
-      if (!sameAccount(csrf)) throw new Error();
+      if (!samePersonalSession(csrf)) throw new Error();
       const response = await fetch(key,{method:'POST',cache:'no-store',credentials:'same-origin',redirect:'error',
         referrerPolicy:'no-referrer',signal:controller.signal,
         headers:{'X-PCP-CSRF':csrf,'Content-Type':'application/json'},body:JSON.stringify({project_id:project,confirm:true})});
@@ -148,13 +136,13 @@ export function ApprovalFolders({active}: {active:boolean}) {
       const next:Detail = await response.json();
       if (next.folder?.id !== query.approval || next.folder.task_id !== data.folder.task_id ||
           next.folder.project_id !== project || !next.folder.project_name || !Array.isArray(next.files) ||
-          !sameAccount(csrf)) throw new Error();
-      if (pending.current === controller && !document.hidden) setState({key,data:next,linked:true});
+          controller.signal.aborted || !samePersonalSession(csrf)) throw new Error();
+      if (pending.current === controller && !document.hidden) setState({source:data,linked:next});
     } catch {
-      if (pending.current !== controller) return;
-      if (!sameAccount(csrf)) failed = unavailable;
+      if (pending.current !== controller || document.hidden) return;
+      if (!samePersonalSession(csrf)) failed = unavailable;
       if (failed === unavailable) refreshComponentSettings();
-      setState({key,failed});
+      setState({source:data,failed});
     } finally {
       window.clearTimeout(timeout);
       if (pending.current === controller) pending.current = undefined;
@@ -172,9 +160,9 @@ export function ApprovalFolders({active}: {active:boolean}) {
         <a href={approvalFolderLink()} className={button}><ArrowLeft size={15} aria-hidden /> All approval folders</a>}
       <button className={button+' ml-auto'} type="button" disabled={current?.saving} onClick={refresh}><RefreshCw size={15} aria-hidden /> Refresh</button>
     </div>
-    {current?.failed ? <p role="alert">{current.failed}</p>
+    {error ? <p role="alert">{error}</p>
       : !data ? <p role="status">Opening approval previews…</p>
-      : 'folder' in data ? <PageList {...data} link={link} saving={current?.saving} linked={current?.linked} />
+      : 'folder' in data ? <PageList {...data} link={link} saving={current?.saving} linked={!!current?.linked} />
       : <section className={panel} aria-label="Approval folders">
         <h2 className="p-4 text-lg font-semibold [overflow-wrap:anywhere]">
           {query.project && data.folders[0]?.project_name ? data.folders[0].project_name+' / approval' :
