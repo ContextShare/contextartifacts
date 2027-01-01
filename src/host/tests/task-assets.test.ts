@@ -2,6 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import * as cdk from '@cdk/visible-read';
+import { ApprovalFolders } from '../src/components/artifacts/approval-folders';
+import { renderHtml } from './render-html';
 import { assetLimits, validAssetName, validAssetText } from '../src/lib/task-assets/contract';
 import { change, confirmedProject, filters, validateId } from '../src/lib/task-assets/input';
 import * as mount from '../src/lib/task-assets/mount';
@@ -10,6 +13,85 @@ import { digest, readAsset, readAttachment, storeAsset, taskStorage } from '../s
 function body(payload: unknown, method = 'POST', type = 'application/json') {
   return new Request('https://pcp.test', {method, headers: {'Content-Type': type}, body: JSON.stringify(payload)});
 }
+
+describe('Private approval folder reads', () => {
+  const id = '9d997fb2-f6ad-4cdd-b193-ccce6e18b1c1';
+  const detail = {folder:{id,task_id:'task',project_id:'project'},files:[]};
+  function panel(query = id, active = true, bearer = '') {
+    const search = '?approval_folder='+query;
+    vi.stubGlobal('window', {location:{search}});
+    vi.stubGlobal('document', {cookie:'__Host-pcp_csrf=first',hidden:false});
+    vi.stubGlobal('localStorage', {getItem:() => bearer});
+    const fetch = vi.fn();
+    vi.stubGlobal('fetch',fetch);
+    const visible = vi.spyOn(cdk,'useVisibleRead');
+    const html = renderHtml(ApprovalFolders,{active});
+    const [scope,load,options] = visible.mock.calls[0];
+    return {html,scope,load,options,fetch};
+  }
+  afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+  it('disables reads when the panel is inactive', () => {
+    expect(panel(id,false).scope).toBeNull();
+  });
+
+  it('explains invalid links without loading a fallback list', () => {
+    const {html,scope} = panel('all&task_id=task&project_id=project');
+    expect(scope).toBeNull();
+    expect(html).toContain('Check the approval folder link.');
+  });
+
+  it('binds automatic refreshes to the opening reader and never posts while opening the folder', async () => {
+    const {load,options,fetch} = panel();
+    const signal = new AbortController().signal;
+    expect(options?.timeoutMs).toBe(30_000);
+    fetch.mockResolvedValueOnce(Response.json(detail));
+    const snapshot = await load(signal);
+    expect(snapshot.data).toEqual(detail);
+    expect(fetch).toHaveBeenCalledWith('/api/v1/artifacts/approvals?approval_folder='+id,{
+      signal,headers:{'X-PCP-CSRF':'first'},cache:'no-store',credentials:'same-origin',redirect:'error',referrerPolicy:'no-referrer',
+    });
+    expect(snapshot.current()).toBe(true);
+    document.cookie = '__Host-pcp_csrf=second';
+    expect(snapshot.current()).toBe(false);
+    await expect(load(signal)).rejects.toThrow();
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['hidden','cancelled','break-glass'])('does not request metadata while %s', async condition => {
+    const {load,fetch} = panel(id,true,condition==='break-glass' ? 'operator' : '');
+    const request = new AbortController();
+    if (condition==='hidden') Object.assign(document,{hidden:true});
+    if (condition==='cancelled') request.abort();
+    await expect(load(request.signal)).rejects.toThrow();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it.each(['hidden','cancelled','account changed'])('drops an in-flight response when %s', async condition => {
+    const {load,fetch} = panel();
+    const request = new AbortController();
+    fetch.mockResolvedValueOnce(Response.json(detail));
+    const response = load(request.signal);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    if (condition==='hidden') Object.assign(document,{hidden:true});
+    if (condition==='cancelled') request.abort();
+    if (condition==='account changed') document.cookie = '__Host-pcp_csrf=second';
+    await expect(response).rejects.toThrow();
+  });
+
+  it('accepts a filtered list when the server clamps a page after a folder disappears', async () => {
+    const {load,fetch} = panel('all&task_id=task&page=2');
+    const result = {folders:[detail.folder],total:1,page:1,limit:20};
+    fetch.mockResolvedValueOnce(Response.json(result));
+    expect((await load(new AbortController().signal)).data).toEqual(result);
+  });
+
+  it.each(['all&task_id=other','all&project_id=other',id])('rejects folders outside %s', async query => {
+    const {load,fetch} = panel(query);
+    fetch.mockResolvedValueOnce(Response.json(query===id ? {folder:{id:'other'},files:[]} : {folders:[detail.folder]}));
+    await expect(load(new AbortController().signal)).rejects.toThrow();
+  });
+});
 
 describe('Private task input accepts only bounded, explicitly entered UTF-8 text', () => {
   it('uses the same UTF-8 text contract for imported and typed notes', () => {
